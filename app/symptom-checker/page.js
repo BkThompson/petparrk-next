@@ -529,8 +529,8 @@ export default function SymptomCheckerHomePage() {
           <p className="hb-eyebrow">AI Triage</p>
           <h1 className="hb-h1">Symptom Checker</h1>
           <p className="hb-lede">
-            Describe what you're seeing. Get instant triage guidance — free,
-            24/7.
+            Describe what you're seeing. Get instant triage guidance —
+            free,&nbsp;24/7.
           </p>
         </HeroBanner>
       ) : (

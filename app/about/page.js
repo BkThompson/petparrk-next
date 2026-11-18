@@ -1126,7 +1126,7 @@ export default function AboutPage() {
           <h1 className="hb-h1">About Nehalyn.</h1>
           <p className="hb-lede">
             Because &ldquo;it depends&rdquo; isn&apos;t an answer when your pet
-            needs care.
+            needs&nbsp;care.
           </p>
         </HeroBanner>
       ) : isMobile ? (

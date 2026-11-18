@@ -193,7 +193,12 @@ const HB_CSS = `
      the same way (some pages set it for all their headings, some didn't).
      Home is left out so its approved line breaks don't move. */
   .hb--standard .hb-h1, .hb--listing .hb-h1 { text-wrap: balance; }
-  .hb--standard .hb-lede, .hb--listing .hb-lede { text-wrap: pretty; }
+  /* balance, not pretty: Safari before 26 ignores pretty, and these
+     paragraphs are only two or three lines, where balance evens them out and
+     never leaves one word alone on the last line. Each page also joins its
+     last two words with a non-breaking space, for browsers that support
+     neither. */
+  .hb--standard .hb-lede, .hb--listing .hb-lede { text-wrap: balance; }
   /* The lede grows with the headline rather than sitting at 20px while the
      h1 runs to 72px. 20px up to 1163, then 1.72vw, settling at 24px from
      1395. At 24px it is "large text" under WCAG, so the bar drops from 4.5:1

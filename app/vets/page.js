@@ -926,7 +926,7 @@ function VetsContent() {
             <p className="hb-lede">
               {loading
                 ? "\u00A0"
-                : `${vets.length} verified vets across California`}
+                : `${vets.length} verified vets across\u00A0California`}
             </p>
           </HeroBanner>
         ) : (
