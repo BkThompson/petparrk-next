@@ -68,6 +68,17 @@ const HB_CSS = `
 
   .hb--standard,
   .hb--listing  { min-height: 540px; }
+  /* Same fix as Home: on screens wider than the art, ramp the section
+     background into the art's own darkest edge (#0b1721) so there is no
+     lighter strip where the two navies meet. */
+  .hb--standard,
+  .hb--listing {
+    background: linear-gradient(
+      to right,
+      var(--color-navy-dark) 0%,
+      #0b1721 55%
+    );
+  }
   
   @media (min-width: 641px) {
     .hb--home  { 

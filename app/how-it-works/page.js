@@ -5,6 +5,8 @@ import Link from "next/link";
 import { supabase } from "../../lib/supabase";
 import { ArrowRight, Search, Stethoscope, ClipboardList } from "lucide-react";
 import { onActivate } from "../../lib/a11y";
+import HeroBanner from "../../components/HeroBanner";
+import { heroArt } from "../../lib/heroArt";
 
 function useScrollReveal(threshold = 0.08) {
   const ref = useRef(null);
@@ -307,6 +309,19 @@ export default function HowItWorksPage() {
   p, li { text-wrap: pretty; }
       `}</style>
 
+      {/* Illustrated banner once this page's art exists (lib/heroArt.js);
+          until then the current header below. */}
+      {heroArt("howItWorks") ? (
+        <HeroBanner art={heroArt("howItWorks")}>
+          <p className="hb-eyebrow">How It Works</p>
+          <h1 className="hb-h1">Vet care without the surprises.</h1>
+          <p className="hb-lede">
+            Three simple steps to take control of your pet's health — and always
+            know what to expect.
+          </p>
+        </HeroBanner>
+      ) : (
+      <>
       {/* HEADER — minHeight 393px desktop, 368px mobile via .hiw-header class */}
       <div
         className="hiw-header"
@@ -443,6 +458,8 @@ export default function HowItWorksPage() {
           </p>
         </div>
       </div>
+      </>
+      )}
 
       {/* STEPS */}
       <section

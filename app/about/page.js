@@ -12,6 +12,8 @@ import Link from "next/link";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { ABOUT_HERO_ART } from "../../lib/palettes";
 import { HEX } from "../../lib/tokens";
+import HeroBanner from "../../components/HeroBanner";
+import { heroArt } from "../../lib/heroArt";
 
 function useScrollReveal(threshold = 0.08) {
   const ref = useRef(null);
@@ -1116,7 +1118,22 @@ export default function AboutPage() {
   return (
     <>
       <style dangerouslySetInnerHTML={{ __html: PAGE_CSS }} />
-      {isMobile ? mobileHeader : desktopTabletHeader}
+      {/* Illustrated banner once this page's art exists (lib/heroArt.js);
+          until then the current headers. */}
+      {heroArt("about") ? (
+        <HeroBanner art={heroArt("about")}>
+          <p className="hb-eyebrow">Our Story</p>
+          <h1 className="hb-h1">About Nehalyn.</h1>
+          <p className="hb-lede">
+            Because &ldquo;it depends&rdquo; isn&apos;t an answer when your pet
+            needs care.
+          </p>
+        </HeroBanner>
+      ) : isMobile ? (
+        mobileHeader
+      ) : (
+        desktopTabletHeader
+      )}
 
       {/* MISSION */}
       <section

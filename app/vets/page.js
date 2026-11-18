@@ -23,6 +23,8 @@ import {
 import { svgHex } from "../../lib/tokens";
 import { VETS_HERO_ART } from "../../lib/palettes";
 import { onActivate, smoothScroll } from "../../lib/a11y";
+import HeroBanner from "../../components/HeroBanner";
+import { heroArt } from "../../lib/heroArt";
 
 function formatPrice(low, high, type) {
   if (!low) return null;
@@ -78,7 +80,8 @@ function StarField() {
     return arr;
   }, []);
   return (
-    <svg aria-hidden="true"
+    <svg
+      aria-hidden="true"
       style={{
         position: "absolute",
         inset: 0,
@@ -440,7 +443,11 @@ function FilterDropdown({
   };
 
   const renderOpt = (opt) => (
-    <div role="option" aria-selected={opt.value === value} tabIndex={0} onKeyDown={onActivate(() => pick(opt.value))}
+    <div
+      role="option"
+      aria-selected={opt.value === value}
+      tabIndex={0}
+      onKeyDown={onActivate(() => pick(opt.value))}
       key={opt.value}
       className={`fdd-opt${opt.value === value ? " sel" : ""}`}
       onClick={() => pick(opt.value)}
@@ -904,7 +911,25 @@ function VetsContent() {
         .skeleton{background:linear-gradient(90deg,var(--color-border) 25%,var(--color-border-strong) 50%,var(--color-border) 75%);background-size:200% 100%;animation:shimmer 1.8s infinite;border-radius:18px}
       `}</style>
 
-      <div style={{ background: "var(--color-cream)", minHeight: "calc(100vh - 64px)" }}>
+      <div
+        style={{
+          background: "var(--color-cream)",
+          minHeight: "calc(100vh - 64px)",
+        }}
+      >
+        {/* Illustrated banner once this page's art exists (lib/heroArt.js);
+            until then the current animated map header below. */}
+        {heroArt("search") ? (
+          <HeroBanner art={heroArt("search")}>
+            <p className="hb-eyebrow">California</p>
+            <h1 className="hb-h1">Find a Vet</h1>
+            <p className="hb-lede">
+              {loading
+                ? "\u00A0"
+                : `${vets.length} verified vets across California`}
+            </p>
+          </HeroBanner>
+        ) : (
         <div
           className="vets-header"
           style={{
@@ -988,6 +1013,7 @@ function VetsContent() {
             </p>
           </div>
         </div>
+        )}
 
         <div
           className="pp-container"
@@ -1018,7 +1044,8 @@ function VetsContent() {
                   Clearing a search that returned nothing used to mean
                   backspacing through the whole term. */}
               <div className="dir-search-wrap fbar-item fbar-search">
-                <input aria-label="Search by vet name or neighborhood"
+                <input
+                  aria-label="Search by vet name or neighborhood"
                   type="text"
                   className="dir-search"
                   placeholder="Search by vet name or neighborhood..."
@@ -1312,7 +1339,14 @@ function VetsContent() {
                                 .join(" · ")}
                             </p>
                           </div>
-                          <button type="button" aria-pressed={isSaved} aria-label={isSaved ? `Remove ${vet.name} from saved vets` : `Save ${vet.name}`}
+                          <button
+                            type="button"
+                            aria-pressed={isSaved}
+                            aria-label={
+                              isSaved
+                                ? `Remove ${vet.name} from saved vets`
+                                : `Save ${vet.name}`
+                            }
                             onClick={(e) => toggleSave(e, vet.id)}
                             className={`heart-btn${animatingId === vet.id ? " heart-animating" : ""}`}
                           >
@@ -1320,7 +1354,9 @@ function VetsContent() {
                               size={22}
                               strokeWidth={2}
                               color="var(--color-terracotta)"
-                              fill={isSaved ? "var(--color-terracotta)" : "none"}
+                              fill={
+                                isSaved ? "var(--color-terracotta)" : "none"
+                              }
                             />
                           </button>
                         </div>
@@ -1561,7 +1597,7 @@ function VetsContent() {
                 textAlign: "center",
                 padding: "32px",
                 color: "var(--color-muted)",
-                fontSize: "14px",
+                fontSize: "15px",
                 fontWeight: 500,
               }}
             >
