@@ -107,6 +107,23 @@ const HB_CSS = `
             mask-image: linear-gradient(to right, transparent 0, var(--color-black) 14%);
   }
 
+  /* Standard and listing, tablet and phone: the art's top half is plain navy
+     and the scene starts below it, so a short headline and paragraph end
+     before the picture begins and the two read as separate blocks. Drawing
+     the art a little taller than the banner, pinned to the bottom, lifts the
+     scene about 100px up into the text, the overlap Home gets from its
+     longer text. The subject sits lower-right, so it stays in view. */
+  @media (max-width: 1023px) {
+    .hb--standard .hb-art img,
+    .hb--listing .hb-art img { top: auto; height: 118%; }
+  }
+  /* Phones need more lift: the text block is shorter there, so it ends
+     higher. 130% still keeps the subject in view down to 320px wide. */
+  @media (max-width: 640px) {
+    .hb--standard .hb-art img,
+    .hb--listing .hb-art img { height: 130%; }
+  }
+
   .hb-inner {
     position: relative;
     z-index: 1;
@@ -119,6 +136,11 @@ const HB_CSS = `
   /* Desktop: text centred in the banner, over the scene's shadowed side. */
   @media (min-width: 1024px) {
     .hb-inner { align-items: center; padding-top: 40px; padding-bottom: 40px; }
+    /* Standard and listing start their text at the same height on every
+       page. Centring moved it with the headline's length, so the eyebrow
+       jumped between pages. */
+    .hb--standard .hb-inner,
+    .hb--listing .hb-inner { align-items: flex-start; padding-top: 72px; }
   }
 
   .hb-text { width: 100%; max-width: 680px; }
@@ -167,6 +189,11 @@ const HB_CSS = `
     color: rgb(var(--color-white-rgb) / 0.85);
     text-shadow: 0 1px 3px rgb(var(--color-navy-deeper-rgb) / 0.8);
   }
+  /* Set here rather than on each page, so every standard banner breaks lines
+     the same way (some pages set it for all their headings, some didn't).
+     Home is left out so its approved line breaks don't move. */
+  .hb--standard .hb-h1, .hb--listing .hb-h1 { text-wrap: balance; }
+  .hb--standard .hb-lede, .hb--listing .hb-lede { text-wrap: pretty; }
   /* The lede grows with the headline rather than sitting at 20px while the
      h1 runs to 72px. 20px up to 1163, then 1.72vw, settling at 24px from
      1395. At 24px it is "large text" under WCAG, so the bar drops from 4.5:1
