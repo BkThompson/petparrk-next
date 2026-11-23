@@ -199,6 +199,12 @@ const HB_CSS = `
      last two words with a non-breaking space, for browsers that support
      neither. */
   .hb--standard .hb-lede, .hb--listing .hb-lede { text-wrap: balance; }
+  /* Measure in em, not px. The paragraph grows from 20px to 24px with the
+     screen; a fixed 600px column then held a line on a small laptop that
+     wrapped on a large monitor. In em the column grows with the text, so the
+     paragraph breaks in the same place at every desktop width. It also keeps
+     longer paragraphs on the dark side at 1024, where the art sits closest. */
+  .hb--standard .hb-lede, .hb--listing .hb-lede { max-width: 26em; }
   /* The lede grows with the headline rather than sitting at 20px while the
      h1 runs to 72px. 20px up to 1163, then 1.72vw, settling at 24px from
      1395. At 24px it is "large text" under WCAG, so the bar drops from 4.5:1

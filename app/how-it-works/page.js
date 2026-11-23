@@ -316,7 +316,7 @@ export default function HowItWorksPage() {
           <p className="hb-eyebrow">How It Works</p>
           <h1 className="hb-h1">Vet care without the surprises.</h1>
           <p className="hb-lede">
-            Three simple steps to take control of your pet's health — and always
+            Three simple steps to take control of your pet's health and always
             know what to&nbsp;expect.
           </p>
         </HeroBanner>
