@@ -920,7 +920,7 @@ function VetsContent() {
         {/* Illustrated banner once this page's art exists (lib/heroArt.js);
             until then the current animated map header below. */}
         {heroArt("search") ? (
-          <HeroBanner art={heroArt("search")}>
+          <HeroBanner art={heroArt("search")} noFade>
             <p className="hb-eyebrow">California</p>
             <h1 className="hb-h1">Find a Vet</h1>
             <p className="hb-lede">

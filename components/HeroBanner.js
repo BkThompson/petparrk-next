@@ -12,14 +12,21 @@
 //   .hb-lede     paragraph
 //
 // variant: "home" (tallest) | "standard" | "listing"
+// noFade: skip the extra tablet/phone fade, so the art shows exactly as drawn.
+// Find a Vet uses it: the fade dimmed the top of the map.
 // Heights come from the illustration brief; they're minimums, so a long
 // headline grows the banner instead of spilling out of it.
 //
 // The art is decorative (the text carries the meaning), so alt="".
 
-export default function HeroBanner({ art, variant = "standard", children }) {
+export default function HeroBanner({
+  art,
+  variant = "standard",
+  noFade = false,
+  children,
+}) {
   return (
-    <section className={`hb hb--${variant}`}>
+    <section className={`hb hb--${variant}${noFade ? " hb--nofade" : ""}`}>
       <picture className="hb-art">
         <source media="(min-width: 1024px)" srcSet={art.wide} />
         {art.tablet ? (
@@ -107,21 +114,84 @@ const HB_CSS = `
             mask-image: linear-gradient(to right, transparent 0, var(--color-black) 14%);
   }
 
-  /* Standard and listing, tablet and phone: the art's top half is plain navy
-     and the scene starts below it, so a short headline and paragraph end
-     before the picture begins and the two read as separate blocks. Drawing
-     the art a little taller than the banner, pinned to the bottom, lifts the
-     scene about 100px up into the text, the overlap Home gets from its
-     longer text. The subject sits lower-right, so it stays in view. */
-  @media (max-width: 1023px) {
-    .hb--standard .hb-art img,
-    .hb--listing .hb-art img { top: auto; height: 118%; }
+  /* Standard and listing, desktop: a navy overlay above the art, below the
+     text (.hb-inner is z-index 1). Two layers:
+     1. Anchored to the art (which is 1920px wide at this height and pinned
+        right, so its left edge is at 100% - 1920px). It stretches the art's
+        own fade, which in the Nov 24 files runs from 45% to 62% of the art,
+        out to about 72%: between the earlier files (57-80%) and the new
+        ones. Tune here without new art.
+     2. 1024-1599 only: behind the text itself, where the text column
+        reaches into the scene on smaller laptops. */
+  @media (min-width: 1024px) {
+    .hb--standard::after,
+    .hb--listing::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        to right,
+        rgb(11 23 33 / 0.85) 0,
+        rgb(11 23 33 / 0.85) calc(100% - 1020px),
+        rgb(11 23 33 / 0.55) calc(100% - 820px),
+        rgb(11 23 33 / 0.2) calc(100% - 640px),
+        rgb(11 23 33 / 0) calc(100% - 538px)
+      );
+    }
   }
-  /* Phones need more lift: the text block is shorter there, so it ends
-     higher. 130% still keeps the subject in view down to 320px wide. */
-  @media (max-width: 640px) {
-    .hb--standard .hb-art img,
-    .hb--listing .hb-art img { height: 130%; }
+  @media (min-width: 1024px) and (max-width: 1599px) {
+    .hb--standard::after,
+    .hb--listing::after {
+      background:
+        linear-gradient(
+          to right,
+          rgb(11 23 33 / 0.85) 0,
+          rgb(11 23 33 / 0.85) calc(100% - 1020px),
+          rgb(11 23 33 / 0.55) calc(100% - 820px),
+          rgb(11 23 33 / 0.2) calc(100% - 640px),
+          rgb(11 23 33 / 0) calc(100% - 538px)
+        ),
+        linear-gradient(
+          to right,
+          rgb(11 23 33 / 0.8) 0%,
+          rgb(11 23 33 / 0.74) 32%,
+          rgb(11 23 33 / 0.58) 44%,
+          rgb(11 23 33 / 0.38) 54%,
+          rgb(11 23 33 / 0.2) 63%,
+          rgb(11 23 33 / 0.08) 72%,
+          rgb(11 23 33 / 0) 82%
+        );
+    }
+  }
+
+  /* Standard and listing, tablet and phone: the same softer, longer fade as
+     desktop, run top to bottom. The text sits in the top part; the overlay
+     stays dark past the end of the paragraph and eases out lower down, so
+     the scene starts more gradually. */
+  @media (max-width: 1023px) {
+    .hb--standard::after,
+    .hb--listing::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        to bottom,
+        rgb(11 23 33 / 0.75) 0%,
+        rgb(11 23 33 / 0.75) 28%,
+        rgb(11 23 33 / 0.4) 40%,
+        rgb(11 23 33 / 0) 54%
+      );
+      /* Strongest on the left, behind the text; eases off toward the right
+         edge, where the scene often has something to see (the How It Works
+         top marker sits at the right, level with the paragraph). */
+      -webkit-mask-image: linear-gradient(to right, #000 50%, transparent 100%);
+              mask-image: linear-gradient(to right, #000 50%, transparent 100%);
+    }
+    .hb--nofade::after { content: none; }
   }
 
   .hb-inner {
@@ -199,12 +269,45 @@ const HB_CSS = `
      last two words with a non-breaking space, for browsers that support
      neither. */
   .hb--standard .hb-lede, .hb--listing .hb-lede { text-wrap: balance; }
+  /* Tablet and phone: the paragraph uses the full width, and "pretty" only
+     stops a lone last word rather than evening the lines, which left empty
+     space on the right. Older Safari ignores it; each page joins its last two
+     words with a non-breaking space as the fallback. */
+  @media (max-width: 1023px) {
+    .hb--standard .hb-text, .hb--listing .hb-text { max-width: none; }
+    .hb--standard .hb-lede, .hb--listing .hb-lede {
+      max-width: none;
+      text-wrap: pretty;
+    }
+  }
+  /* Tablet: cap the paragraph so it never runs as long as a long headline
+     ("Vet care without the surprises." is about 670px here). Phones keep the
+     full width; the screen itself is narrower than this. */
+  @media (min-width: 641px) and (max-width: 1023px) {
+    .hb--standard .hb-lede, .hb--listing .hb-lede { max-width: 640px; }
+  }
   /* Measure in em, not px. The paragraph grows from 20px to 24px with the
      screen; a fixed 600px column then held a line on a small laptop that
      wrapped on a large monitor. In em the column grows with the text, so the
      paragraph breaks in the same place at every desktop width. It also keeps
      longer paragraphs on the dark side at 1024, where the art sits closest. */
-  .hb--standard .hb-lede, .hb--listing .hb-lede { max-width: 26em; }
+  /* Desktop only. On tablet and phone the text sits above the art, so a
+     narrower column would only add lines and push the paragraph down into
+     the picture; there the original caps apply and lines run as wide as
+     they fit. */
+  @media (min-width: 1024px) {
+    .hb--standard .hb-lede, .hb--listing .hb-lede { max-width: 26em; }
+  }
+  /* Same idea for the headline. It steps from 52px to 56px at 1280, and in a
+     fixed 680px column a title like "Berkeley Dog & Cat Hospital" sat on one
+     line below 1280 and two above. Sized in em, the column grows with the
+     headline, so a title breaks the same way at every desktop width. The
+     text block itself is uncapped here; the headline and paragraph each set
+     their own measure. */
+  @media (min-width: 1024px) {
+    .hb--standard .hb-text, .hb--listing .hb-text { max-width: none; }
+    .hb--standard .hb-h1, .hb--listing .hb-h1 { max-width: 12.5em; }
+  }
   /* The lede grows with the headline rather than sitting at 20px while the
      h1 runs to 72px. 20px up to 1163, then 1.72vw, settling at 24px from
      1395. At 24px it is "large text" under WCAG, so the bar drops from 4.5:1

@@ -766,7 +766,7 @@ export default function VetPage() {
       .select("id")
       .eq("user_id", session.user.id)
       .eq("vet_id", vet.id)
-      .single()
+      .maybeSingle()
       .then(({ data }) => setIsSaved(!!data));
   }, [session, vet]);
 
@@ -1190,7 +1190,7 @@ export default function VetPage() {
       {heroArt("listing") ? (
         <HeroBanner art={heroArt("listing")} variant="listing">
           <h1 className="hb-h1" style={{ overflowWrap: "break-word" }}>
-            {vet.name}
+            {vet.name.replace(/ (\S+)$/, "\u00A0$1")}
           </h1>
           {locationLine && (
             <p className="hb-lede" style={{ marginBottom: "16px" }}>

@@ -314,7 +314,7 @@ export default function HowItWorksPage() {
       {heroArt("howItWorks") ? (
         <HeroBanner art={heroArt("howItWorks")}>
           <p className="hb-eyebrow">How It Works</p>
-          <h1 className="hb-h1">Vet care without the surprises.</h1>
+          <h1 className="hb-h1">Vet care without the&nbsp;surprises.</h1>
           <p className="hb-lede">
             Three simple steps to take control of your pet's health and always
             know what to&nbsp;expect.
@@ -565,11 +565,15 @@ export default function HowItWorksPage() {
         </div>
       </section>
 
-      {/* FAQ */}
+      {/* FAQ. overflowX hidden: the answers column (.rr) slides in from 36px
+          to the right, and until it scrolls into view that offset sat past
+          the edge of the screen and made the whole page scroll sideways on
+          phones and small laptops. */}
       <section
         style={{
           background: "var(--color-navy-dark)",
           padding: "88px 0",
+          overflowX: "hidden",
         }}
       >
         <div className="pp-container">
