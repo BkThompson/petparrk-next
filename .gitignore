@@ -46,3 +46,6 @@ price-gate/
 account-delete/
 .env-fix-backup/
 env-fix/
+
+# Watermarked banner previews, under NDA. Never commit.
+/public/hero/preview/

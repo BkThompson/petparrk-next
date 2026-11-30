@@ -22,6 +22,8 @@ import {
 import PageLoader from "../../components/PageLoader";
 import { C } from "../../lib/tokens";
 import { SC_HERO_ART } from "../../lib/palettes";
+import HeroBanner from "../../components/HeroBanner";
+import { heroArt } from "../../lib/heroArt";
 
 // ── Species + age helpers (matches profile page logic) ──────────────────
 const BANNER_LUCIDE = {
@@ -520,6 +522,19 @@ export default function SymptomCheckerHomePage() {
 
       `}</style>
 
+      {/* Illustrated banner once this page's art exists (lib/heroArt.js);
+          until then the current header below. */}
+      {heroArt("guidance") ? (
+        <HeroBanner art={heroArt("guidance")}>
+          <p className="hb-eyebrow">AI Triage</p>
+          <h1 className="hb-h1">Symptom Checker</h1>
+          <p className="hb-lede">
+            Describe what you're seeing and get instant triage guidance, free
+            and available&nbsp;24/7.
+          </p>
+        </HeroBanner>
+      ) : (
+      <>
       {/* ── HEADER: concentric ring texture + centered warm glow ──
            Rings suggest scanning/monitoring — thematically right for symptom checker
            Different from vet slug maze (rectilinear). Same glow technique, centered.
@@ -678,6 +693,8 @@ export default function SymptomCheckerHomePage() {
           </p>
         </div>
       </div>
+      </>
+      )}
 
       {/* ── BODY ── */}
       <div style={{ background: C.cream }}>

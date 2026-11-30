@@ -11,52 +11,91 @@ import {
   getActiveCategories,
 } from "../lib/blogPosts";
 import { svgHex } from "../lib/tokens";
-import { BLOG_COVER_ART } from "../lib/palettes";
 
 // Falls back to system sans (never serif) if the font variable isn't set.
 const FONT =
   "var(--font-urbanist, 'Urbanist'), -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
 
-// ── Topic colors for the price covers ─────────────────────────────────────
-// Each article's card art is its own price range, drawn in a brand color.
+// ── Category colors for the card covers ──────────────────────────────────
+// One color per blog category, so the same color always means the same
+// section. Every pair is checked for WCAG AA: big number and label text are
+// 4.9:1 or better against the background, and the price bar is 3.3:1 or better.
+// Covers are solid color (no texture) and their content is centered top to
+// bottom, so cards with and without a price bar both look balanced.
+// A new category without a color here falls back to navy.
 const TONES = {
-  Dental: {
-    bg: "var(--color-terracotta-600)",
-    fg: "var(--color-white)",
-    sub: "rgb(var(--color-white-rgb) / 0.88)",
-    track: "rgb(var(--color-white-rgb) / 0.28)",
-    band: "var(--color-navy-dark)",
+  "vet-costs": {
+    bg: "#1F4E79",
+    fg: "#FFFFFF",
+    sub: "#DCE8F3",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F2B544",
   },
-  Surgery: {
-    bg: "var(--color-navy-dark)",
-    fg: "var(--color-white)",
-    sub: "rgb(var(--color-white-rgb) / 0.72)",
-    track: "rgb(var(--color-white-rgb) / 0.16)",
-    band: "var(--color-terracotta)",
+  "dog-health": {
+    bg: "#1D6650",
+    fg: "#FFFFFF",
+    sub: "#D8EEE5",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F2B544",
   },
-  Exams: {
-    bg: BLOG_COVER_ART.orange150,
-    fg: "var(--color-navy-dark)",
-    sub: "rgb(var(--color-navy-dark-rgb) / 0.72)",
-    track: "rgb(var(--color-navy-dark-rgb) / 0.14)",
-    band: "var(--color-terracotta)",
+  "working-with-your-vet": {
+    bg: "#583C8C",
+    fg: "#FFFFFF",
+    sub: "#E6DDF5",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F6C26B",
   },
-  Vaccines: {
-    bg: "var(--color-navy-mid)",
-    fg: "var(--color-white)",
-    sub: "rgb(var(--color-white-rgb) / 0.75)",
-    track: "rgb(var(--color-white-rgb) / 0.16)",
-    band: "var(--color-gold)",
+  "life-in-california": {
+    bg: "#F2B544",
+    fg: "#1A2238",
+    sub: "#3A3320",
+    track: "rgb(26 34 56 / 0.16)",
+    band: "#A8401B",
   },
-  Emergency: {
-    bg: "var(--color-gold)",
-    fg: "var(--color-navy-dark)",
-    sub: "rgb(var(--color-navy-dark-rgb) / 0.75)",
-    track: "rgb(var(--color-navy-dark-rgb) / 0.16)",
-    band: "var(--color-terracotta)",
+  "pet-care": {
+    bg: "#8E3459",
+    fg: "#FFFFFF",
+    sub: "#F6DDE8",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F6C26B",
+  },
+  "choosing-a-pet": {
+    bg: "#0F6B70",
+    fg: "#FFFFFF",
+    sub: "#D6EFEF",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F6C26B",
+  },
+  "adoption-and-rescue": {
+    bg: "#A3462A",
+    fg: "#FFFFFF",
+    sub: "#FBE3D8",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F6C26B",
+  },
+  "food-and-nutrition": {
+    bg: "#7A5410",
+    fg: "#FFFFFF",
+    sub: "#F5E6C8",
+    track: "rgb(255 255 255 / 0.22)",
+    band: "#F6C26B",
   },
 };
-const toneFor = (topic) => TONES[topic] || TONES.Dental;
+const FALLBACK_TONE = {
+  bg: "var(--color-navy-dark)",
+  fg: "var(--color-white)",
+  sub: "rgb(var(--color-white-rgb) / 0.82)",
+  track: "rgb(var(--color-white-rgb) / 0.16)",
+  band: "var(--color-gold)",
+};
+const toneFor = (category) => TONES[category] || FALLBACK_TONE;
+
+// California-specific articles get a small "California" tag on their card:
+// anything in the Life in California category, or a price card whose label
+// (set in Sanity) mentions California.
+const isCalifornia = (post) =>
+  post.category === "life-in-california" ||
+  /california/i.test(post.cover?.label || "");
 
 export const BLOG_CSS = `
   .bl, .ba { font-family: ${FONT}; color: var(--color-ink); background: var(--color-cream); }
@@ -81,20 +120,28 @@ export const BLOG_CSS = `
     line-height: initial;
     height: 31px;
     }
+  /* Small outline tag for California-specific articles, next to the topic. */
+  .b-region { display: inline-flex; align-items: center; height: 31px; padding: 0 12px; box-sizing: border-box; border-radius: 999px; border: 2px solid var(--color-border-strong); color: var(--color-navy-dark); font-size: 13px; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+  .b-tags { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   /* Same as the site's small gold/terracotta eyebrow labels. */
   .b-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; margin: 0 0 12px; }
   .b-meta { font-size: 14px; font-weight: 600; color: var(--color-navy-light); margin: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
   .b-meta > span + span::before { content: ""; display: inline-block; width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0.5; margin-right: 14px; vertical-align: middle; position: relative; top: -2px; }
 
   /* Price cover: the card art is the article's own price range */
-  .b-cover { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px; min-height: 196px; box-sizing: border-box; }
+  .b-cover { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: center; padding: 24px; min-height: 196px; box-sizing: border-box; }
+  /* Faint diagonal texture on the right side only. It fades out before the
+     number and label, so the text always sits on solid color. */
   .b-cover::before { content: ""; position: absolute; inset: 0; pointer-events: none;
-    background-image: repeating-linear-gradient(45deg, rgb(var(--color-white-rgb) / 0.035) 0 1px, transparent 1px 9px), repeating-linear-gradient(-45deg, rgb(var(--color-black-rgb) / 0.03) 0 1px, transparent 1px 9px); }
+    background-image: repeating-linear-gradient(45deg, rgb(255 255 255 / 0.035) 0 1px, transparent 1px 9px), repeating-linear-gradient(-45deg, rgb(0 0 0 / 0.03) 0 1px, transparent 1px 9px);
+    -webkit-mask-image: linear-gradient(115deg, transparent 45%, #000 85%); mask-image: linear-gradient(115deg, transparent 45%, #000 85%); }
   .b-cover > * { position: relative; }
   .b-cover p { color: inherit; }
-  .b-cover-label { font-size: 14px; font-weight: 700; margin: 0 0 4px; }
-  .b-cover-price { font-size: clamp(30px, 3.4vw, 40px); font-weight: 800; letter-spacing: -0.035em; line-height: 1.05; margin: 0 0 16px; }
-  .b-cover-track { position: relative; height: 10px; border-radius: 999px; }
+  /* The big number comes first and the label sits under it, so the cover reads
+     as a stat, not as a second title above the card's real title. */
+  .b-cover-price { font-size: clamp(30px, 3.4vw, 40px); font-weight: 800; letter-spacing: -0.035em; line-height: 1.05; margin: 0 0 6px; }
+  .b-cover-label { font-size: 14px; font-weight: 600; line-height: 1.4; margin: 0; text-wrap: pretty; }
+  .b-cover-track { position: relative; height: 10px; border-radius: 999px; margin-top: 16px; }
   .b-cover-band { position: absolute; top: 0; bottom: 0; border-radius: 999px; }
   .b-cover-ends { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12.5px; font-weight: 700; }
 
@@ -232,7 +279,7 @@ export const BLOG_CSS = `
   .ba-glance { position: relative; z-index: 2; margin-top: -84px; background: var(--color-white); border-radius: 20px; box-shadow: var(--shadow-lg); padding: 26px 32px 22px; }
   .ba-glance-title { font-size: 15px; font-weight: 800; color: var(--color-navy-dark); margin: 0 0 16px; }
   .ba-glance-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
-  .ba-glance-grid div { padding: 2px 24px 4px; border-left: 1px solid var(--color-border); }
+  .ba-glance-grid div { padding: 2px 20px 4px; border-left: 1px solid var(--color-border); }
   .ba-glance-grid div:first-child { padding-left: 0; border-left: 0; }
   .ba-glance-grid dt { order: 2; font-size: 14px; font-weight: 600; color: var(--color-navy-light); margin: 4px 0 0; }
   .ba-glance-grid dd { margin: 0; font-size: clamp(24px, 2.8vw, 32px); font-weight: 800; color: var(--color-navy-dark); letter-spacing: -0.03em; line-height: 1.1; }
@@ -447,7 +494,7 @@ function pos(v, lo, hi) {
 // ── Card art: the article's own price range ────────────────────────────────
 export function PriceCover({ post }) {
   const c = post.cover;
-  const t = toneFor(post.topic);
+  const t = toneFor(post.category);
   if (!c) {
     // Articles without prices: show the first "At a glance" item instead.
     const g = post.glance?.[0];
@@ -459,16 +506,10 @@ export function PriceCover({ post }) {
       >
         {g && (
           <>
+            <p className="b-cover-price">{g.value}</p>
             <p className="b-cover-label" style={{ color: t.sub }}>
               {g.label}
             </p>
-            <p className="b-cover-price">{g.value}</p>
-            {/* Invisible stand-ins for the price bar, so the text sits at the
-                same height as the price cards next to it. */}
-            <div className="b-cover-track" style={{ visibility: "hidden" }} />
-            <div className="b-cover-ends" style={{ visibility: "hidden" }}>
-              <span>&nbsp;</span>
-            </div>
           </>
         )}
       </div>
@@ -482,11 +523,13 @@ export function PriceCover({ post }) {
       style={{ background: t.bg, color: t.fg }}
       aria-hidden="true"
     >
-      <p className="b-cover-label" style={{ color: t.sub }}>
-        {c.label}, typical in California
-      </p>
       <p className="b-cover-price">
         {money(c.typicalLow)}–{money(c.typicalHigh)}
+      </p>
+      {/* The label comes from Sanity and says where the price applies,
+          e.g. "Typical dental cleaning price in California". */}
+      <p className="b-cover-label" style={{ color: t.sub }}>
+        {c.label}
       </p>
       <div className="b-cover-track" style={{ background: t.track }}>
         <div
@@ -513,6 +556,7 @@ export function FeaturedCard({ post }) {
       <div className="bl-feature-body">
         <div className="bl-feature-kicker">
           <span className="b-topic">{post.topic}</span>
+          {isCalifornia(post) && <span className="b-region">California</span>}
         </div>
         <h2 className="bl-feature-title">
           {post.draft ? "[Draft] " : ""}
@@ -540,7 +584,10 @@ export function PostCard({ post, headingLevel = 3 }) {
       <PriceCover post={post} />
       <div className="bl-card-body">
         <div className="bl-card-top">
-          <span className="b-topic">{post.topic}</span>
+          <span className="b-tags">
+            <span className="b-topic">{post.topic}</span>
+            {isCalifornia(post) && <span className="b-region">California</span>}
+          </span>
           <span className="bl-card-read">{post.readMinutes} min read</span>
         </div>
         <H className="bl-card-title">
@@ -853,7 +900,9 @@ export function BlogBlocks({ blocks }) {
               <figcaption>
                 {b.caption}
                 {b.caption && b.credit ? " · " : ""}
-                {b.credit && <span className="ba-figure-credit">{b.credit}</span>}
+                {b.credit && (
+                  <span className="ba-figure-credit">{b.credit}</span>
+                )}
               </figcaption>
             )}
           </figure>
@@ -899,7 +948,7 @@ export async function BlogIndex({ page = 1, category = null }) {
               <h1 className="bl-h1">
                 Honest answers for
                 <br />
-                dog owners.
+                pet owners.
               </h1>
               <p className="bl-sub">
                 What vet care really costs, how to look after your dog, and the

@@ -23,6 +23,8 @@ import {
 import { svgHex } from "../../lib/tokens";
 import { VETS_HERO_ART } from "../../lib/palettes";
 import { onActivate, smoothScroll } from "../../lib/a11y";
+import HeroBanner from "../../components/HeroBanner";
+import { heroArt } from "../../lib/heroArt";
 
 function formatPrice(low, high, type) {
   if (!low) return null;
@@ -929,6 +931,19 @@ function VetsContent() {
           minHeight: "calc(100vh - 64px)",
         }}
       >
+        {/* Illustrated banner once this page's art exists (lib/heroArt.js);
+            until then the current animated map header below. */}
+        {heroArt("search") ? (
+          <HeroBanner art={heroArt("search")} noFade>
+            <p className="hb-eyebrow">California</p>
+            <h1 className="hb-h1">Find a Vet</h1>
+            <p className="hb-lede">
+              {loading
+                ? "\u00A0"
+                : `${vets.length} verified vets across\u00A0California`}
+            </p>
+          </HeroBanner>
+        ) : (
         <div
           className="vets-header"
           style={{
@@ -1012,6 +1027,7 @@ function VetsContent() {
             </p>
           </div>
         </div>
+        )}
 
         <div
           className="pp-container"
@@ -1599,7 +1615,7 @@ function VetsContent() {
                 textAlign: "center",
                 padding: "32px",
                 color: "var(--color-muted)",
-                fontSize: "14px",
+                fontSize: "15px",
                 fontWeight: 500,
               }}
             >

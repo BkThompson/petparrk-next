@@ -12,14 +12,40 @@
 //   .hb-lede     paragraph
 //
 // variant: "home" (tallest) | "standard" | "listing"
+// noFade: skip the extra tablet/phone fade, so the art shows exactly as drawn.
+// Find a Vet uses it: the fade dimmed the top of the map.
 // Heights come from the illustration brief; they're minimums, so a long
 // headline grows the banner instead of spilling out of it.
 //
 // The art is decorative (the text carries the meaning), so alt="".
 
-export default function HeroBanner({ art, variant = "standard", children }) {
+export default function HeroBanner({
+  art,
+  variant = "standard",
+  noFade = false,
+  children,
+}) {
+  // Optional per-art edge fixes, set in lib/heroArt.js:
+  //   wideEdge: where a desktop file's art starts with a hard vertical line
+  //             (% of its width). The art fades in from there instead.
+  //   topEdge:  { tablet, phone } where a tablet/phone file's navy sky ends
+  //             in a hard horizontal line (% of its height). A navy fade
+  //             covers it and eases out just below.
+  const cls = [
+    "hb",
+    `hb--${variant}`,
+    noFade ? "hb--nofade" : "",
+    art.wideEdge ? "hb--wideedge" : "",
+    art.topEdge ? "hb--topedge" : "",
+  ].filter(Boolean).join(" ");
+  const vars = {};
+  if (art.wideEdge) vars["--hb-wide-edge"] = `${art.wideEdge}%`;
+  if (art.topEdge) {
+    vars["--hb-top-edge-tablet"] = `${art.topEdge.tablet}%`;
+    vars["--hb-top-edge-phone"] = `${art.topEdge.phone}%`;
+  }
   return (
-    <section className={`hb hb--${variant}`}>
+    <section className={cls} style={vars}>
       <picture className="hb-art">
         <source media="(min-width: 1024px)" srcSet={art.wide} />
         {art.tablet ? (
@@ -68,6 +94,17 @@ const HB_CSS = `
 
   .hb--standard,
   .hb--listing  { min-height: 540px; }
+  /* Same fix as Home: on screens wider than the art, ramp the section
+     background into the art's own darkest edge (#0b1721) so there is no
+     lighter strip where the two navies meet. */
+  .hb--standard,
+  .hb--listing {
+    background: linear-gradient(
+      to right,
+      var(--color-navy-dark) 0%,
+      #0b1721 55%
+    );
+  }
   
   @media (min-width: 641px) {
     .hb--home  { 
@@ -96,6 +133,127 @@ const HB_CSS = `
             mask-image: linear-gradient(to right, transparent 0, var(--color-black) 14%);
   }
 
+  /* Standard and listing, desktop: a navy overlay above the art, below the
+     text (.hb-inner is z-index 1). Two layers:
+     1. Anchored to the art (which is 1920px wide at this height and pinned
+        right, so its left edge is at 100% - 1920px). It stretches the art's
+        own fade, which in the Nov 24 files runs from 45% to 62% of the art,
+        out to about 72%: between the earlier files (57-80%) and the new
+        ones. Tune here without new art.
+     2. 1024-1599 only: behind the text itself, where the text column
+        reaches into the scene on smaller laptops. */
+  @media (min-width: 1024px) {
+    .hb--standard::after,
+    .hb--listing::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        to right,
+        rgb(11 23 33 / 0.85) 0,
+        rgb(11 23 33 / 0.85) calc(100% - 1020px),
+        rgb(11 23 33 / 0.55) calc(100% - 820px),
+        rgb(11 23 33 / 0.2) calc(100% - 640px),
+        rgb(11 23 33 / 0) calc(100% - 538px)
+      );
+    }
+  }
+  @media (min-width: 1024px) and (max-width: 1599px) {
+    .hb--standard::after,
+    .hb--listing::after {
+      background:
+        linear-gradient(
+          to right,
+          rgb(11 23 33 / 0.85) 0,
+          rgb(11 23 33 / 0.85) calc(100% - 1020px),
+          rgb(11 23 33 / 0.55) calc(100% - 820px),
+          rgb(11 23 33 / 0.2) calc(100% - 640px),
+          rgb(11 23 33 / 0) calc(100% - 538px)
+        ),
+        linear-gradient(
+          to right,
+          rgb(11 23 33 / 0.8) 0%,
+          rgb(11 23 33 / 0.74) 32%,
+          rgb(11 23 33 / 0.58) 44%,
+          rgb(11 23 33 / 0.38) 54%,
+          rgb(11 23 33 / 0.2) 63%,
+          rgb(11 23 33 / 0.08) 72%,
+          rgb(11 23 33 / 0) 82%
+        );
+    }
+  }
+
+  /* Standard and listing, tablet and phone: the same softer, longer fade as
+     desktop, run top to bottom. The text sits in the top part; the overlay
+     stays dark past the end of the paragraph and eases out lower down, so
+     the scene starts more gradually. */
+  @media (max-width: 1023px) {
+    .hb--standard::after,
+    .hb--listing::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: linear-gradient(
+        to bottom,
+        rgb(11 23 33 / 0.75) 0%,
+        rgb(11 23 33 / 0.75) 28%,
+        rgb(11 23 33 / 0.4) 40%,
+        rgb(11 23 33 / 0) 54%
+      );
+      /* Strongest on the left, behind the text; eases off toward the right
+         edge, where the scene often has something to see (the How It Works
+         top marker sits at the right, level with the paragraph). */
+      -webkit-mask-image: linear-gradient(to right, #000 50%, transparent 100%);
+              mask-image: linear-gradient(to right, #000 50%, transparent 100%);
+    }
+    .hb--nofade::after { content: none; }
+  }
+
+  /* Desktop art that starts in a hard vertical line (About, 30 Nov file):
+     everything left of the line is plain navy, so mask it away and fade the
+     art in over the next ~18% of its width. */
+  @media (min-width: 1024px) {
+    .hb--wideedge .hb-art img {
+      -webkit-mask-image: linear-gradient(to right, transparent 0, transparent calc(var(--hb-wide-edge) - 1%), rgb(0 0 0 / 0.35) calc(var(--hb-wide-edge) + 6%), #000 calc(var(--hb-wide-edge) + 18%));
+              mask-image: linear-gradient(to right, transparent 0, transparent calc(var(--hb-wide-edge) - 1%), rgb(0 0 0 / 0.35) calc(var(--hb-wide-edge) + 6%), #000 calc(var(--hb-wide-edge) + 18%));
+    }
+  }
+
+  /* Tablet/phone art whose navy sky ends in a hard horizontal line (Find a
+     Vet, 30 Nov files). The art is fitted to the banner's height, so a % of
+     the banner is the same % of the art. Solid #0b1721 (the art's own sky)
+     down to the line, then a longer ease-out (about a fifth of the banner)
+     so the line blends; the cities below it are only lightly dimmed. Replaces the standard fade, and works with noFade. */
+  @media (max-width: 1023px) {
+    .hb--topedge { --hb-top-edge: var(--hb-top-edge-tablet); }
+    .hb.hb--topedge::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      -webkit-mask-image: none;
+              mask-image: none;
+      background: linear-gradient(
+        to bottom,
+        #0b1721 0,
+        #0b1721 var(--hb-top-edge),
+        rgb(11 23 33 / 0.8) calc(var(--hb-top-edge) + 2%),
+        rgb(11 23 33 / 0.5) calc(var(--hb-top-edge) + 6%),
+        rgb(11 23 33 / 0.22) calc(var(--hb-top-edge) + 11%),
+        rgb(11 23 33 / 0.06) calc(var(--hb-top-edge) + 16%),
+        rgb(11 23 33 / 0) calc(var(--hb-top-edge) + 20%)
+      );
+    }
+  }
+  @media (max-width: 640px) {
+    .hb--topedge { --hb-top-edge: var(--hb-top-edge-phone); }
+  }
+
   .hb-inner {
     position: relative;
     z-index: 1;
@@ -108,6 +266,11 @@ const HB_CSS = `
   /* Desktop: text centred in the banner, over the scene's shadowed side. */
   @media (min-width: 1024px) {
     .hb-inner { align-items: center; padding-top: 40px; padding-bottom: 40px; }
+    /* Standard and listing start their text at the same height on every
+       page. Centring moved it with the headline's length, so the eyebrow
+       jumped between pages. */
+    .hb--standard .hb-inner,
+    .hb--listing .hb-inner { align-items: flex-start; padding-top: 72px; }
   }
 
   .hb-text { width: 100%; max-width: 680px; }
@@ -155,6 +318,55 @@ const HB_CSS = `
     line-height: 1.6;
     color: rgb(var(--color-white-rgb) / 0.85);
     text-shadow: 0 1px 3px rgb(var(--color-navy-deeper-rgb) / 0.8);
+  }
+  /* Set here rather than on each page, so every standard banner breaks lines
+     the same way (some pages set it for all their headings, some didn't).
+     Home is left out so its approved line breaks don't move. */
+  .hb--standard .hb-h1, .hb--listing .hb-h1 { text-wrap: balance; }
+  /* balance, not pretty: Safari before 26 ignores pretty, and these
+     paragraphs are only two or three lines, where balance evens them out and
+     never leaves one word alone on the last line. Each page also joins its
+     last two words with a non-breaking space, for browsers that support
+     neither. */
+  .hb--standard .hb-lede, .hb--listing .hb-lede { text-wrap: balance; }
+  /* Tablet and phone: the paragraph uses the full width, and "pretty" only
+     stops a lone last word rather than evening the lines, which left empty
+     space on the right. Older Safari ignores it; each page joins its last two
+     words with a non-breaking space as the fallback. */
+  @media (max-width: 1023px) {
+    .hb--standard .hb-text, .hb--listing .hb-text { max-width: none; }
+    .hb--standard .hb-lede, .hb--listing .hb-lede {
+      max-width: none;
+      text-wrap: pretty;
+    }
+  }
+  /* Tablet: cap the paragraph so it never runs as long as a long headline
+     ("Vet care without the surprises." is about 670px here). Phones keep the
+     full width; the screen itself is narrower than this. */
+  @media (min-width: 641px) and (max-width: 1023px) {
+    .hb--standard .hb-lede, .hb--listing .hb-lede { max-width: 640px; }
+  }
+  /* Measure in em, not px. The paragraph grows from 20px to 24px with the
+     screen; a fixed 600px column then held a line on a small laptop that
+     wrapped on a large monitor. In em the column grows with the text, so the
+     paragraph breaks in the same place at every desktop width. It also keeps
+     longer paragraphs on the dark side at 1024, where the art sits closest. */
+  /* Desktop only. On tablet and phone the text sits above the art, so a
+     narrower column would only add lines and push the paragraph down into
+     the picture; there the original caps apply and lines run as wide as
+     they fit. */
+  @media (min-width: 1024px) {
+    .hb--standard .hb-lede, .hb--listing .hb-lede { max-width: 26em; }
+  }
+  /* Same idea for the headline. It steps from 52px to 56px at 1280, and in a
+     fixed 680px column a title like "Berkeley Dog & Cat Hospital" sat on one
+     line below 1280 and two above. Sized in em, the column grows with the
+     headline, so a title breaks the same way at every desktop width. The
+     text block itself is uncapped here; the headline and paragraph each set
+     their own measure. */
+  @media (min-width: 1024px) {
+    .hb--standard .hb-text, .hb--listing .hb-text { max-width: none; }
+    .hb--standard .hb-h1, .hb--listing .hb-h1 { max-width: 12.5em; }
   }
   /* The lede grows with the headline rather than sitting at 20px while the
      h1 runs to 72px. 20px up to 1163, then 1.72vw, settling at 24px from

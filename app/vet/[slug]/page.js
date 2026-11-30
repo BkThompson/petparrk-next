@@ -23,6 +23,8 @@ import InlineSubmitPriceForm from "../../../components/InlineSubmitPriceForm";
 import ReportPriceModal from "../../../components/ReportPriceModal";
 import { VET_HERO_ART } from "../../../lib/palettes";
 import { useDialog, smoothScroll } from "../../../lib/a11y";
+import HeroBanner from "../../../components/HeroBanner";
+import { heroArt } from "../../../lib/heroArt";
 
 const ACCORDION_COPY = {
   4: {
@@ -883,7 +885,7 @@ export default function VetPage() {
       .select("id")
       .eq("user_id", session.user.id)
       .eq("vet_id", vet.id)
-      .single()
+      .maybeSingle()
       .then(({ data }) => setIsSaved(!!data));
   }, [session, vet]);
 
@@ -1365,7 +1367,45 @@ export default function VetPage() {
         </div>
       )}
 
-      {/* ── HEADER — maze texture + center-left golden glow ── */}
+      {/* Illustrated banner once vet-page art exists (lib/heroArt.js);
+          until then the current maze header below. */}
+      {heroArt("listing") ? (
+        <HeroBanner art={heroArt("listing")} variant="listing">
+          <h1 className="hb-h1" style={{ overflowWrap: "break-word" }}>
+            {vet.name.replace(/ (\S+)$/, "\u00A0$1")}
+          </h1>
+          {locationLine && (
+            <p className="hb-lede" style={{ marginBottom: "16px" }}>
+              {locationLine}
+            </p>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {(typeof vet.vet_type === "string"
+              ? vet.vet_type.replace(/[\[\]"']/g, "").split(",").map((t) => t.trim())
+              : Array.isArray(vet.vet_type)
+                ? vet.vet_type.map((t) => String(t).replace(/[\[\]"']/g, "").trim())
+                : []
+            )
+              .filter(Boolean)
+              .map((t) => (
+                <span
+                  key={t}
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: "700",
+                    background: "rgb(var(--color-navy-dark-rgb) / 0.7)",
+                    color: C.gold,
+                    padding: "4px 11px",
+                    borderRadius: "20px",
+                    border: "2px solid rgb(var(--color-gold-rgb) / 0.35)",
+                  }}
+                >
+                  {t}
+                </span>
+              ))}
+          </div>
+        </HeroBanner>
+      ) : (
       <div className="vet-header">
         <div
           style={{
@@ -1517,6 +1557,7 @@ export default function VetPage() {
           </div>
         </div>
       </div>
+      )}
 
       {/* ── CONTENT ── */}
       <div style={{ background: C.cream }}>
