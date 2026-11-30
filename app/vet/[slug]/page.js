@@ -340,6 +340,46 @@ function parseHours(s) {
 // disease stages, say) and otherwise builds one from the numbers, so the
 // label can never drift from what the matching actually uses.
 // Returns null when the price isn't tiered, which is every price today.
+// Mirrors the admin's list and order so the pills read the same on both sides.
+// CareCredit lives in its own column because the sheet sync writes it; the rest
+// live in two text[] columns. planRows flattens all three stores into one list,
+// and a plan nobody has asked about is simply absent — a null is not a refusal
+// and must never be printed as one.
+const PAYMENT_PLANS = [
+  "CareCredit",
+  "ScratchPay",
+  "Cherry",
+  "Wisetack",
+  "Varidi",
+  "Sunbit",
+];
+
+function planRows(vet) {
+  const yes = Array.isArray(vet?.payment_plans) ? vet.payment_plans : [];
+  const no = Array.isArray(vet?.payment_plans_declined)
+    ? vet.payment_plans_declined
+    : [];
+  const rows = [];
+  PAYMENT_PLANS.forEach((plan) => {
+    if (plan === "CareCredit") {
+      if (vet?.carecredit === true) rows.push({ plan, ok: true });
+      else if (vet?.carecredit === false) rows.push({ plan, ok: false });
+      return;
+    }
+    if (yes.includes(plan)) rows.push({ plan, ok: true });
+    else if (no.includes(plan)) rows.push({ plan, ok: false });
+  });
+  // A provider the list above has not learned yet still shows, so a value put
+  // straight into the database is never silently dropped.
+  yes
+    .filter((p) => !PAYMENT_PLANS.includes(p))
+    .forEach((plan) => rows.push({ plan, ok: true }));
+  no
+    .filter((p) => !PAYMENT_PLANS.includes(p))
+    .forEach((plan) => rows.push({ plan, ok: false }));
+  return rows;
+}
+
 function tierLabel(p) {
   if (p?.applies_to && String(p.applies_to).trim())
     return String(p.applies_to).trim();
@@ -1126,6 +1166,7 @@ export default function VetPage() {
            here so they can be targeted in one place; only the state colours
            stay inline, since they depend on the vet's data. */
         .vs-detail-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:700;border:var(--pill-border-w,2px) solid transparent;width:fit-content;}
+        .vs-detail-div{flex:0 0 100%;height:1px;background:${C.border};margin:3px 0;}
         .report-price-btn{background:none;border:none;color:${C.muted};font-size:13px;font-weight:600;cursor:pointer;padding:14px 0px 14px 10px;text-decoration:underline;font-family:inherit;transition:color 0.15s;}
         @media (hover: hover) { .report-price-btn:hover {color:${C.terracotta700};} }
         .price-row{padding:16px 0 0;}
@@ -1774,34 +1815,56 @@ export default function VetPage() {
                 {/* Details — last section, no divider after */}
                 <div style={{ padding: "20px 20px" }}>
                   <InfoLabel>Details</InfoLabel>
+                  {/* Wraps rather than stacking. These pills are short and
+                      this is the wider of the two columns, so a column layout
+                      left most of the room to the right of them empty and made
+                      the card taller than it needed to be. */}
                   <div
                     style={{
                       display: "flex",
-                      flexDirection: "column",
+                      flexWrap: "wrap",
+                      alignItems: "center",
                       gap: "8px",
                     }}
                   >
-                    <span
-                      className="vs-detail-pill"
-                      style={{
-                        background: vet.carecredit
-                          ? "var(--color-success-light)"
-                          : "var(--color-error-light)",
-                        color: vet.carecredit ? C.successText : C.errorText,
-                        // Border in the pill's own colour, so yes and no stay
-                        // visually distinct rather than sharing a grey outline.
-                        borderColor: vet.carecredit
-                          ? "rgb(var(--color-success-text-rgb) / 0.22)"
-                          : "rgb(var(--color-error-rgb) / 0.24)",
-                      }}
-                    >
-                      {vet.carecredit ? (
-                        <Check size={12} strokeWidth={2.6} />
-                      ) : (
-                        <X size={12} strokeWidth={2.6} />
-                      )}{" "}
-                      CareCredit {vet.carecredit ? "accepted" : "not accepted"}
-                    </span>
+                    {/* Financing, in one list. Accepted shows green, a
+                        refusal somebody actually recorded shows red, and a
+                        plan nobody has asked about shows nothing. CareCredit
+                        used to be rendered on its own above this, which is why
+                        it reads first — same pill, same loop now. */}
+                    {planRows(vet).map(({ plan, ok }) => (
+                      <span
+                        key={plan}
+                        className="vs-detail-pill"
+                        style={{
+                          background: ok
+                            ? "var(--color-success-light)"
+                            : "var(--color-error-light)",
+                          color: ok ? C.successText : C.errorText,
+                          // Border in the pill's own colour, so yes and no
+                          // stay visually distinct rather than sharing a
+                          // grey outline.
+                          borderColor: ok
+                            ? "rgb(var(--color-success-text-rgb) / 0.22)"
+                            : "rgb(var(--color-error-rgb) / 0.24)",
+                        }}
+                      >
+                        {ok ? (
+                          <Check size={12} strokeWidth={2.6} />
+                        ) : (
+                          <X size={12} strokeWidth={2.6} />
+                        )}{" "}
+                        {plan} {ok ? "accepted" : "not accepted"}
+                      </span>
+                    ))}
+                    {/* Financing and whether the clinic is taking anyone new
+                        are two different kinds of fact, and side by side in one
+                        wrapped row they read as one list. The rule only appears
+                        when there is something on both sides of it. */}
+                    {planRows(vet).length > 0 &&
+                      vet.accepting_new_patients !== null && (
+                        <div className="vs-detail-div" />
+                      )}
                     {vet.accepting_new_patients !== null && (
                       <span
                         className="vs-detail-pill"

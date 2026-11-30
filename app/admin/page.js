@@ -225,6 +225,54 @@ const VET_TYPES = [
   "Mobile Vet / House Call",
   "Spay / Neuter Clinic",
 ];
+// Every financing option a clinic can take, CareCredit included. CareCredit
+// was its own dropdown on the grounds that it has its own column, but that put
+// one question in two places in the form. The control is now a single group and
+// the split storage is hidden behind planState / planPatch below.
+// Adding a provider here is all it takes — the database constraints have to
+// learn the same name, but nothing else in the code does.
+const PAYMENT_PLANS = [
+  "CareCredit",
+  "ScratchPay",
+  "Cherry",
+  "Wisetack",
+  "Varidi",
+  "Sunbit",
+];
+
+// A plan is "yes", "no", or null for nobody has asked. Null is not a refusal
+// and is never published as one.
+//
+// CareCredit stays in vets.carecredit because the sheet sync writes that column
+// from the call sheet, and vetRanking, the nearby route and the copilot all
+// read it; moving it would be a rename across five files for no gain. The rest
+// live in payment_plans / payment_plans_declined. These helpers are the only
+// code that knows the difference.
+function planState(row, plan) {
+  if (plan === "CareCredit") {
+    if (row?.carecredit === true) return "yes";
+    if (row?.carecredit === false) return "no";
+    return null;
+  }
+  if ((row?.payment_plans || []).includes(plan)) return "yes";
+  if ((row?.payment_plans_declined || []).includes(plan)) return "no";
+  return null;
+}
+
+// Returns only the columns that change, so a caller can spread it into a form
+// or hand it straight to an update without disturbing anything else.
+function planPatch(row, plan, next) {
+  if (plan === "CareCredit") {
+    return { carecredit: next === "yes" ? true : next === "no" ? false : null };
+  }
+  const yes = (row?.payment_plans || []).filter((x) => x !== plan);
+  const no = (row?.payment_plans_declined || []).filter((x) => x !== plan);
+  if (next === "yes") yes.push(plan);
+  if (next === "no") no.push(plan);
+  return { payment_plans: yes, payment_plans_declined: no };
+}
+
+
 const OWNERSHIP_TYPES = ["Independent", "Corporate", "Other"];
 const STATUS_TYPES = ["active", "inactive", "pending"];
 
@@ -1204,6 +1252,72 @@ function HoursPicker({ value, onChange }) {
   );
 }
 
+/* ═════════════════════════════════════════════════════════════════════════
+   The payment plans control, shared by the vet form, the pending approval
+   form and the call queue so all three ask the question the same way.
+
+   Three answers per provider, all visible. Two of them publish and the third
+   does not: Yes shows a green pill on the vet page, No shows a red one, and
+   — shows nothing at all. A checkbox cannot carry that — unticked would have
+   to mean both "they said no" and "nobody has asked", and the first of those
+   is the only reason the red pill exists.
+
+   This was briefly a pill that cycled through the three states on repeated
+   clicks. It was shorter, but nothing on it said what the next click would do,
+   and clearing a mistake meant passing through the red state, which publishes
+   a refusal. Three buttons cost height and nothing else.
+
+   onChange receives a patch of the changed columns only.
+   ═════════════════════════════════════════════════════════════════════════ */
+const PLAN_CHOICES = [
+  [null, "—", "Not asked", "clear"],
+  ["yes", "Yes", "Accepted", "yes"],
+  ["no", "No", "Not accepted", "no"],
+];
+
+function PaymentPlansField({ row, onChange, style }) {
+  return (
+    <div className="adm-field adm-form-sec" style={style}>
+      <label className="adm-field-label">
+        Payment plans <span className="adm-note-tag">Public</span>
+      </label>
+      <p className="adm-vet-lookup-hint" style={{ margin: "0 0 10px" }}>
+        Yes publishes a green pill, No publishes a red one, — publishes nothing.
+        Leave it on — unless the clinic has answered.
+      </p>
+      <div className="adm-plans">
+        {PAYMENT_PLANS.map((plan) => {
+          const state = planState(row, plan);
+          return (
+            <div className="adm-plan-row" key={plan}>
+              <span className="adm-plan-name">{plan}</span>
+              {/* Labelled by name rather than by id: the call queue renders
+                  this control inside a list, and ids would collide. */}
+              <span className="adm-plan-seg" role="group" aria-label={plan}>
+                {PLAN_CHOICES.map(([val, text, title, tone]) => {
+                  const on = state === val;
+                  return (
+                    <button
+                      key={tone}
+                      type="button"
+                      aria-pressed={on}
+                      aria-label={`${plan}: ${title}`}
+                      className={`adm-plan-opt${on ? ` on ${tone}` : ""}`}
+                      onClick={() => onChange(planPatch(row, plan, val))}
+                    >
+                      {text}
+                    </button>
+                  );
+                })}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function VetForm({
   form,
   setForm,
@@ -1500,30 +1614,6 @@ function VetForm({
           </select>
         </div>
         <div className="adm-field">
-          <label className="adm-field-label">CareCredit</label>
-          <select
-            aria-label="CareCredit"
-            className="adm-field-input adm-field-select"
-            value={
-              form.carecredit === null || form.carecredit === undefined
-                ? ""
-                : form.carecredit
-                  ? "yes"
-                  : "no"
-            }
-            onChange={(e) =>
-              set(
-                "carecredit",
-                e.target.value === "" ? null : e.target.value === "yes",
-              )
-            }
-          >
-            <option value="">— Select —</option>
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
-          </select>
-        </div>
-        <div className="adm-field">
           <label className="adm-field-label">Last verified</label>
           <input
             aria-label="Last verified"
@@ -1535,7 +1625,7 @@ function VetForm({
         </div>
       </div>
 
-      <div className="adm-field" style={{ marginBottom: "16px" }}>
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">Vet type</label>
         <div className="adm-perms-grid">
           {VET_TYPES.map((t) => {
@@ -1577,14 +1667,19 @@ function VetForm({
         </div>
       </div>
 
-      <div className="adm-field" style={{ marginBottom: "16px" }}>
+      <PaymentPlansField
+        row={form}
+        onChange={(patch) => setForm((p) => ({ ...p, ...patch }))}
+      />
+
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">Hours</label>
         <HoursPicker
           value={form.hours || ""}
           onChange={(v) => set("hours", v)}
         />
       </div>
-      <div className="adm-field" style={{ marginBottom: "16px" }}>
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">
           Clinic note <span className="adm-note-tag">Public</span>
         </label>
@@ -1598,7 +1693,7 @@ function VetForm({
           placeholder="Leave blank if none"
         />
       </div>
-      <div className="adm-field" style={{ marginBottom: "16px" }}>
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">
           Payment &amp; deposits <span className="adm-note-tag">Public</span>
         </label>
@@ -1613,7 +1708,7 @@ function VetForm({
           placeholder="Leave blank if none"
         />
       </div>
-      <div className="adm-field" style={{ marginBottom: "16px" }}>
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">
           Surgery day <span className="adm-note-tag">Public</span>
         </label>
@@ -1628,7 +1723,7 @@ function VetForm({
           placeholder="Leave blank if none"
         />
       </div>
-      <div className="adm-field" style={{ marginBottom: "16px" }}>
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">
           Staff note <span className="adm-note-tag priv">Private</span>
         </label>
@@ -2166,40 +2261,19 @@ function PendingVetEditForm({ form, setForm, onApprove, onCancel }) {
             <option value="no">No</option>
           </select>
         </div>
-        <div className="adm-field">
-          <label className="adm-field-label">CareCredit</label>
-          <select
-            aria-label="CareCredit"
-            className="adm-field-input adm-field-select"
-            value={
-              form.carecredit === true
-                ? "yes"
-                : form.carecredit === false
-                  ? "no"
-                  : ""
-            }
-            onChange={(e) =>
-              setForm((p) => ({
-                ...p,
-                carecredit:
-                  e.target.value === "" ? null : e.target.value === "yes",
-              }))
-            }
-          >
-            <option value="">— Select —</option>
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
-          </select>
-        </div>
       </div>
-      <div className="adm-field" style={{ marginTop: "16px" }}>
+      <PaymentPlansField
+        row={form}
+        onChange={(patch) => setForm((p) => ({ ...p, ...patch }))}
+      />
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">Hours</label>
         <HoursPicker
           value={form.hours || ""}
           onChange={(v) => setForm((p) => ({ ...p, hours: v }))}
         />
       </div>
-      <div className="adm-field" style={{ marginTop: "16px" }}>
+      <div className="adm-field adm-form-sec">
         <label className="adm-field-label">
           Staff note <span className="adm-note-tag priv">Private</span>
         </label>
@@ -3307,6 +3381,8 @@ export default function AdminPage() {
     ownership: "",
     accepting_new_patients: null,
     carecredit: null,
+    payment_plans: [],
+    payment_plans_declined: [],
     hours: "",
     status: "active",
     internal_notes: "",
@@ -4317,7 +4393,12 @@ export default function AdminPage() {
                 : [vetToSave.vet_type]
               : ["General Practice"],
             accepting_new_patients: null,
-            carecredit: false,
+            // Unknown stays unknown rather than becoming a published "does
+            // not accept CareCredit" — but a real answer given on the call
+            // survives, which it did not when this was hardcoded.
+            carecredit: vetToSave.carecredit ?? null,
+            payment_plans: vetToSave.payment_plans || [],
+            payment_plans_declined: vetToSave.payment_plans_declined || [],
             status: "inactive",
           })
           .select()
@@ -5135,7 +5216,15 @@ export default function AdminPage() {
           : [form.vet_type]
         : ["General Practice"],
       accepting_new_patients: form.accepting_new_patients ?? null,
-      carecredit: form.carecredit ?? false,
+      // Null means nobody asked, and it has to survive approval. This used to
+      // be `?? false`, which recorded every unasked clinic as refusing
+      // CareCredit and published that as a red "not accepted" pill.
+      carecredit: form.carecredit ?? null,
+      // Carried through approval alongside CareCredit. Without these,
+      // plans recorded on a pending clinic were captured and then
+      // dropped the moment it was approved.
+      payment_plans: form.payment_plans || [],
+      payment_plans_declined: form.payment_plans_declined || [],
       status: "inactive",
       internal_notes: form.notes || form.internal_notes || null,
       // Carried through approval. The sync can put a pricing note on a pending
@@ -5254,6 +5343,8 @@ export default function AdminPage() {
         ownership: vetForm.ownership,
         accepting_new_patients: vetForm.accepting_new_patients,
         carecredit: vetForm.carecredit,
+        payment_plans: vetForm.payment_plans || [],
+        payment_plans_declined: vetForm.payment_plans_declined || [],
         hours: vetForm.hours,
         status: vetForm.status,
         internal_notes: vetForm.internal_notes,
@@ -5317,6 +5408,8 @@ export default function AdminPage() {
         ownership: "",
         accepting_new_patients: null,
         carecredit: null,
+        payment_plans: [],
+        payment_plans_declined: [],
         hours: "",
         status: "active",
         internal_notes: "",
@@ -6356,7 +6449,11 @@ export default function AdminPage() {
         .adm-pv-details .adm-pv-web { color: var(--color-success-text); }
         .adm-pv-details .adm-pv-found { font-size: 14px; font-weight: 500; color: var(--color-muted); margin-top: 4px; }
         .adm-pv-editform { margin-top: 4px; background: var(--color-white); border: 1px solid var(--color-border); border-radius: 12px; padding: 18px; }
-        .adm-pv-fieldgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+        .adm-pv-fieldgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px 14px; margin-bottom: 28px; }
+        /* The vertical rhythm for every full-width block in an admin form. One
+           class rather than an inline margin per section, so it is the same
+           everywhere and at every width. */
+        .adm-form-sec { margin-bottom: 28px; }
         .adm-field-select { appearance: none; -webkit-appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='${svgHex("muted")}' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; padding-right: 38px; cursor: pointer; }
         .adm-field-textarea { height: auto; padding: 10px 14px; resize: vertical; line-height: 1.5; }
         .adm-pricing-note::placeholder { color: var(--color-muted); }
@@ -6723,7 +6820,7 @@ export default function AdminPage() {
         .adm-seg-error { border-color: var(--color-error); }
         .adm-price-lowhigh { display: flex; gap: 12px; align-items: flex-start; }
         .adm-price-lowhigh .adm-field { flex: 1; margin: 0; }
-        .adm-priceform .adm-field { margin-bottom: 14px; }
+        .adm-priceform .adm-field { margin-bottom: 20px; }
         .adm-cfq-check { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 15px; font-weight: 600; color: var(--color-navy-dark); padding: 12px 14px; background: var(--color-white); border: 1px solid var(--color-border); border-radius: 12px; }
         .adm-cfq-check input { width: 18px; height: 18px; accent-color: var(--color-terracotta); cursor: pointer; }
         .adm-vet-phone { font-size: 15px; color: var(--color-navy-dark); font-weight: 600; text-decoration: none; display: inline-block; }
@@ -6784,6 +6881,33 @@ export default function AdminPage() {
         .adm-perm.on .adm-perm-box { background: var(--color-navy-dark); border-color: var(--color-navy-dark); }
         .adm-perm.on { border-color: var(--color-navy-dark); }
         .adm-perm.disabled { opacity: 0.45; cursor: not-allowed; }
+        /* Payment plans. Three visible answers per provider, because "nobody
+           asked" and "asked and refused" publish differently on the vet page
+           and a checkbox cannot tell them apart. */
+        /* Columns rather than one tall list: the field spans the card like
+           every other full-width block in the form, but each name stays beside
+           its own control instead of being stranded at the far left of a wide
+           row. auto-fill gives three columns on a desktop, two on a tablet and
+           one on a phone with no breakpoints of its own. */
+        .adm-plans { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(255px, 100%), 1fr)); column-gap: 28px; max-width: 830px; }
+        .adm-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; flex-wrap: wrap; border-top: 1px solid var(--color-border); }
+        .adm-plan-name { font-size: 15px; font-weight: 700; color: var(--color-navy-dark); }
+        .adm-plan-seg { display: inline-flex; border: var(--pill-border-w, 2px) solid var(--control-border); border-radius: 9999px; overflow: hidden; background: var(--color-white); flex-shrink: 0; }
+        .adm-plan-opt { border: 0; background: transparent; font-family: 'Urbanist', sans-serif; font-size: 13px; font-weight: 700; color: var(--color-muted); padding: 7px 0; width: 54px; text-align: center; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; }
+        .adm-plan-opt + .adm-plan-opt { border-left: var(--pill-border-w, 2px) solid var(--control-border); }
+        @media (hover: hover) { .adm-plan-opt:not(.on):hover { background: var(--color-cream); } }
+        .adm-plan-opt.on.yes { background: var(--color-success-light); color: var(--color-success-text); }
+        .adm-plan-opt.on.no { background: var(--color-error-light); color: var(--color-error-text); }
+        .adm-plan-opt.on.clear { background: rgb(var(--color-navy-dark-rgb) / 0.07); color: var(--color-navy-dark); }
+        /* On a phone the control takes the row to itself, so each button stays
+           a comfortable thumb target instead of being squeezed by the name.
+           480px rather than 400: between those two the pair fitted on one line
+           but with almost no gap, which read as cramped. */
+        @media (max-width: 480px) {
+          .adm-plan-row { flex-direction: column; align-items: stretch; gap: 7px; padding: 11px 0; }
+          .adm-plan-seg { width: 100%; }
+          .adm-plan-opt { flex: 1; width: auto; padding: 9px 0; }
+        }
         .adm-invite-error { margin: 14px 0 0; font-size: 14px; color: var(--color-error); font-weight: 700; }
         .adm-invite-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--color-border); }
         .adm-team-invitedby { font-size: 13px; font-weight: 500; color: var(--color-muted); }
@@ -10964,57 +11088,33 @@ export default function AdminPage() {
                                     <option value="no">No</option>
                                   </select>
                                 </div>
-                                <div>
-                                  <label className="adm-field-label">
-                                    CareCredit
-                                  </label>
-                                  <select
-                                    aria-label="CareCredit"
-                                    className="adm-field-input adm-field-select"
-                                    value={
-                                      vet.carecredit === true
-                                        ? "yes"
-                                        : vet.carecredit === false
-                                          ? "no"
-                                          : ""
-                                    }
-                                    onChange={async (e) => {
-                                      const dbVal =
-                                        e.target.value === "yes"
-                                          ? true
-                                          : e.target.value === "no"
-                                            ? false
-                                            : null;
-                                      const table =
-                                        vet._source === "pending"
-                                          ? "pending_vets"
-                                          : "vets";
-                                      await supabase
-                                        .from(table)
-                                        .update({ carecredit: dbVal })
-                                        .eq("id", vet.id);
-                                      setCallQueue((prev) =>
-                                        prev.map((v, i) =>
-                                          i === callIndex
-                                            ? { ...v, carecredit: dbVal }
-                                            : v,
-                                        ),
-                                      );
-                                      setFullCallQueue((prev) =>
-                                        prev.map((v, i) =>
-                                          i === callIndex
-                                            ? { ...v, carecredit: dbVal }
-                                            : v,
-                                        ),
-                                      );
-                                    }}
-                                  >
-                                    <option value="">— Select —</option>
-                                    <option value="yes">Yes</option>
-                                    <option value="no">No</option>
-                                  </select>
-                                </div>
                               </div>
+                              {/* Writes straight through to whichever table
+                                  this clinic lives in, the same as the
+                                  dropdown it replaces. */}
+                              <PaymentPlansField
+                                row={vet}
+                                onChange={async (patch) => {
+                                  const table =
+                                    vet._source === "pending"
+                                      ? "pending_vets"
+                                      : "vets";
+                                  await supabase
+                                    .from(table)
+                                    .update(patch)
+                                    .eq("id", vet.id);
+                                  setCallQueue((prev) =>
+                                    prev.map((v, i) =>
+                                      i === callIndex ? { ...v, ...patch } : v,
+                                    ),
+                                  );
+                                  setFullCallQueue((prev) =>
+                                    prev.map((v, i) =>
+                                      i === callIndex ? { ...v, ...patch } : v,
+                                    ),
+                                  );
+                                }}
+                              />
 
                               {/* Price entry */}
                               <div>
