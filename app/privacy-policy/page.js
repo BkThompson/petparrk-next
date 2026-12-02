@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-const EFFECTIVE_DATE = "September 2, 2026";
+const EFFECTIVE_DATE = "December 1, 2026";
 const CONTACT_EMAIL = "legal@nehalyn.com";
 const COMPANY_ADDRESS = "[Company Address], Oakland, California";
 
@@ -283,6 +283,23 @@ export default function PrivacyPolicy() {
               </a>
               . It does not read the contents of the forms you submit, and it is
               not used for advertising or to track you across other sites.
+            </p>
+            <p className="legal-p">
+              <strong>Maps.</strong> The Find a Vet page can display an
+              interactive map supplied by Mapbox. When it loads, your browser
+              requests the map directly from Mapbox, which receives your IP
+              address and records the map load. Mapbox processes that under the{" "}
+              <a
+                href="https://www.mapbox.com/legal/privacy"
+                className="legal-link"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Mapbox Privacy Policy
+              </a>
+              . The map is not told which clinic you are viewing, it is not used
+              for advertising, and it is not used to track you across other
+              sites.
             </p>
             <p className="legal-p">
               <strong>Payments.</strong> The Service is currently free and we do
