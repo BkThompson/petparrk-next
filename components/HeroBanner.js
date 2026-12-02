@@ -25,27 +25,15 @@ export default function HeroBanner({
   noFade = false,
   children,
 }) {
-  // Optional per-art edge fixes, set in lib/heroArt.js:
-  //   wideEdge: where a desktop file's art starts with a hard vertical line
-  //             (% of its width). The art fades in from there instead.
-  //   topEdge:  { tablet, phone } where a tablet/phone file's navy sky ends
-  //             in a hard horizontal line (% of its height). A navy fade
-  //             covers it and eases out just below.
-  const cls = [
-    "hb",
-    `hb--${variant}`,
-    noFade ? "hb--nofade" : "",
-    art.wideEdge ? "hb--wideedge" : "",
-    art.topEdge ? "hb--topedge" : "",
-  ].filter(Boolean).join(" ");
-  const vars = {};
-  if (art.wideEdge) vars["--hb-wide-edge"] = `${art.wideEdge}%`;
-  if (art.topEdge) {
-    vars["--hb-top-edge-tablet"] = `${art.topEdge.tablet}%`;
-    vars["--hb-top-edge-phone"] = `${art.topEdge.phone}%`;
-  }
+  // phoneFit (set in lib/heroArt.js): where the scene's important part
+  // starts, as a fraction of the phone art's width. On narrow phones the art
+  // is drawn a little smaller, just enough that this point stays on screen.
+  const fit = art.phoneFit;
   return (
-    <section className={cls} style={vars}>
+    <section
+      className={`hb hb--${variant}${noFade ? " hb--nofade" : ""}${fit ? " hb--phonefit" : ""}`}
+      style={fit ? { "--hb-fit-left": String(fit) } : undefined}
+    >
       <picture className="hb-art">
         <source media="(min-width: 1024px)" srcSet={art.wide} />
         {art.tablet ? (
@@ -213,45 +201,21 @@ const HB_CSS = `
     .hb--nofade::after { content: none; }
   }
 
-  /* Desktop art that starts in a hard vertical line (About, 30 Nov file):
-     everything left of the line is plain navy, so mask it away and fade the
-     art in over the next ~18% of its width. */
-  @media (min-width: 1024px) {
-    .hb--wideedge .hb-art img {
-      -webkit-mask-image: linear-gradient(to right, transparent 0, transparent calc(var(--hb-wide-edge) - 1%), rgb(0 0 0 / 0.35) calc(var(--hb-wide-edge) + 6%), #000 calc(var(--hb-wide-edge) + 18%));
-              mask-image: linear-gradient(to right, transparent 0, transparent calc(var(--hb-wide-edge) - 1%), rgb(0 0 0 / 0.35) calc(var(--hb-wide-edge) + 6%), #000 calc(var(--hb-wide-edge) + 18%));
-    }
-  }
-
-  /* Tablet/phone art whose navy sky ends in a hard horizontal line (Find a
-     Vet, 30 Nov files). The art is fitted to the banner's height, so a % of
-     the banner is the same % of the art. Solid #0b1721 (the art's own sky)
-     down to the line, then a longer ease-out (about a fifth of the banner)
-     so the line blends; the cities below it are only lightly dimmed. Replaces the standard fade, and works with noFade. */
-  @media (max-width: 1023px) {
-    .hb--topedge { --hb-top-edge: var(--hb-top-edge-tablet); }
-    .hb.hb--topedge::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      z-index: 0;
-      pointer-events: none;
-      -webkit-mask-image: none;
-              mask-image: none;
-      background: linear-gradient(
-        to bottom,
-        #0b1721 0,
-        #0b1721 var(--hb-top-edge),
-        rgb(11 23 33 / 0.8) calc(var(--hb-top-edge) + 2%),
-        rgb(11 23 33 / 0.5) calc(var(--hb-top-edge) + 6%),
-        rgb(11 23 33 / 0.22) calc(var(--hb-top-edge) + 11%),
-        rgb(11 23 33 / 0.06) calc(var(--hb-top-edge) + 16%),
-        rgb(11 23 33 / 0) calc(var(--hb-top-edge) + 20%)
-      );
-    }
-  }
+  /* phoneFit (How It Works): on narrow phones the art, fitted to the
+     banner's height and pinned right, is wider than the screen, so its left
+     side crops. Below about 380px that crop reached the search post. Here
+     the art is drawn only as tall as it takes for the point at --hb-fit-left
+     (a fraction of the art's width) to stay 6px inside the left edge, and
+     anchored to the bottom so the trail and posts don't move. Phone art is
+     1280x1080, so its width is 1.185x its height (height = width x 0.84375).
+     Wider phones get 100% as before. The art's top is plain #0b1721, so the
+     band above it is painted the same colour and no seam shows. */
   @media (max-width: 640px) {
-    .hb--topedge { --hb-top-edge: var(--hb-top-edge-phone); }
+    .hb--phonefit { background: #0b1721; }
+    .hb--phonefit .hb-art img {
+      top: auto;
+      height: min(100%, calc((100vw - 6px) / (1 - var(--hb-fit-left)) * 0.84375));
+    }
   }
 
   .hb-inner {
