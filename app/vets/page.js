@@ -204,14 +204,6 @@ function MapHeader({ isMobile, onReady }) {
       document.head.appendChild(link);
     }
 
-    if (!document.getElementById("mbgl-hide")) {
-      const st = document.createElement("style");
-      st.id = "mbgl-hide";
-      st.textContent =
-        ".mapboxgl-ctrl-logo,.mapboxgl-ctrl-attrib{display:none!important}";
-      document.head.appendChild(st);
-    }
-
     let map;
     let destroyed = false;
     import("mapbox-gl")
@@ -227,6 +219,12 @@ function MapHeader({ isMobile, onReady }) {
           pitch: 0,
           bearing: 0,
           interactive: false,
+          // Off because the built-in control renders *inside* this map
+          // container, which carries a CSS filter. A filter creates a
+          // stacking context, so the control could never rise above the
+          // hero's gradient overlays, and the filter would recolour the
+          // Mapbox logo — which their terms don't allow. The attribution is
+          // rendered as a sibling below instead, outside the filter.
           attributionControl: false,
           fadeDuration: 0,
         });
@@ -406,6 +404,97 @@ function MapHeader({ isMobile, onReady }) {
           display: isMobile ? "none" : "block",
         }}
       />
+
+      {/* Mapbox attribution. Required wherever their map or tiles are shown,
+          and required as BOTH the logo and the three text links — text alone
+          is not enough, and hiding either is grounds for them to disable the
+          token, which would blank this hero in production with no error.
+
+          It renders here, a sibling of the map rather than a control inside
+          it, for two reasons: the map container has a CSS filter, which traps
+          anything inside it beneath the hero's gradient overlays, and that
+          same filter would recolour the logo. This element sits above the
+          overlays at z-index 3 and is untouched by the filter.
+
+          It is shown on phones too: the mobile branch is a static Mapbox
+          image, which carries the same requirement, and anything baked into
+          that image is invisible at 30% opacity under two gradients.
+
+          The logo uses Mapbox's own class, so their stylesheet draws their
+          own asset at their own size. Nothing here restyles it; the pale
+          backing is on the container, the same way their built-in control
+          works, so the mark stays legible on a dark map. */}
+      <div className="vh-mapattr">
+        <a
+          className="mapboxgl-ctrl-logo"
+          href="https://www.mapbox.com/about/maps"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Mapbox"
+        />
+        <span className="vh-mapattr-links">
+          <a
+            href="https://www.mapbox.com/about/maps"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            © Mapbox
+          </a>
+          <a
+            href="https://www.openstreetmap.org/copyright"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            © OpenStreetMap
+          </a>
+          <a
+            href="https://apps.mapbox.com/feedback/#/-119.5/35.7/5.4"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Improve this map
+          </a>
+        </span>
+      </div>
+
+      <style>{`
+        .vh-mapattr {
+          position: absolute;
+          right: 0;
+          bottom: 0;
+          z-index: 3;
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          padding: 2px 8px 2px 6px;
+          background: rgb(var(--color-white-rgb) / 0.62);
+          border-top-left-radius: 4px;
+        }
+        .vh-mapattr .mapboxgl-ctrl-logo { margin: 0; }
+        .vh-mapattr-links {
+          display: flex;
+          gap: 8px;
+          font-family: var(--font-urbanist, 'Urbanist', sans-serif);
+          font-size: 10px;
+          font-weight: 600;
+          line-height: 1.2;
+          white-space: nowrap;
+        }
+        .vh-mapattr-links a {
+          color: var(--color-navy-dark);
+          text-decoration: none;
+        }
+        .vh-mapattr-links a:hover { text-decoration: underline; }
+        /* On a phone the hero is narrow and the three links would wrap into
+           the headline. The logo and the two copyright notices stay; the
+           feedback link is the one Mapbox treats as conditional on the
+           Streets tileset, which this dark style is not. */
+        @media (max-width: 640px) {
+          .vh-mapattr { gap: 5px; padding: 2px 6px 2px 4px; }
+          .vh-mapattr-links { font-size: 9px; gap: 6px; }
+          .vh-mapattr-links a:last-child { display: none; }
+        }
+      `}</style>
     </div>
   );
 }
@@ -944,89 +1033,89 @@ function VetsContent() {
             </p>
           </HeroBanner>
         ) : (
-        <div
-          className="vets-header"
-          style={{
-            background: "var(--color-navy-dark)",
-            padding: "80px 0 88px",
-            minHeight: "393px",
-            position: "relative",
-            overflow: "hidden",
-            borderBottom: "1px solid rgb(var(--color-white-rgb) / 0.07)",
-            boxSizing: "border-box",
-          }}
-        >
-          <MapHeader isMobile={isMobile} onReady={handleZoomComplete} />
-          <StarField />
           <div
+            className="vets-header"
             style={{
-              position: "absolute",
-              inset: 0,
-              pointerEvents: "none",
-              zIndex: 2,
-              background:
-                "linear-gradient(to right, rgb(var(--color-navy-deeper-rgb) / 0.97) 0%, rgb(var(--color-navy-deeper-rgb) / 0.9) 18%, rgb(var(--color-navy-deeper-rgb) / 0.55) 34%, rgb(var(--color-navy-deeper-rgb) / 0.1) 48%, transparent 58%)",
-            }}
-          />
-          <div
-            style={{
-              position: "absolute",
-              inset: 0,
-              pointerEvents: "none",
-              zIndex: 2,
-              background:
-                "linear-gradient(to bottom, rgb(var(--color-navy-deeper-rgb) / 0.35) 0%, transparent 22%, transparent 78%, rgb(var(--color-navy-deeper-rgb) / 0.35) 100%)",
-            }}
-          />
-
-          <div
-            className="pp-container"
-            style={{
+              background: "var(--color-navy-dark)",
+              padding: "80px 0 88px",
+              minHeight: "393px",
               position: "relative",
-              zIndex: 4,
+              overflow: "hidden",
+              borderBottom: "1px solid rgb(var(--color-white-rgb) / 0.07)",
+              boxSizing: "border-box",
             }}
           >
-            <p
+            <MapHeader isMobile={isMobile} onReady={handleZoomComplete} />
+            <StarField />
+            <div
               style={{
-                fontSize: "13px",
-                fontWeight: "700",
-                letterSpacing: "0.10em",
-                textTransform: "uppercase",
-                color: "var(--color-gold)",
-                marginBottom: "12px",
+                position: "absolute",
+                inset: 0,
+                pointerEvents: "none",
+                zIndex: 2,
+                background:
+                  "linear-gradient(to right, rgb(var(--color-navy-deeper-rgb) / 0.97) 0%, rgb(var(--color-navy-deeper-rgb) / 0.9) 18%, rgb(var(--color-navy-deeper-rgb) / 0.55) 34%, rgb(var(--color-navy-deeper-rgb) / 0.1) 48%, transparent 58%)",
+              }}
+            />
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                pointerEvents: "none",
+                zIndex: 2,
+                background:
+                  "linear-gradient(to bottom, rgb(var(--color-navy-deeper-rgb) / 0.35) 0%, transparent 22%, transparent 78%, rgb(var(--color-navy-deeper-rgb) / 0.35) 100%)",
+              }}
+            />
+
+            <div
+              className="pp-container"
+              style={{
+                position: "relative",
+                zIndex: 4,
               }}
             >
-              California
-            </p>
-            <h1
-              style={{
-                fontSize: "clamp(30px,5.5vw,56px)",
-                fontWeight: "800",
-                color: "var(--color-white)",
-                fontFamily: "var(--font,'Urbanist',sans-serif)",
-                marginBottom: "16px",
-                letterSpacing: "-0.025em",
-                lineHeight: "1.05",
-              }}
-            >
-              Find a Vet
-            </h1>
-            <p
-              style={{
-                fontSize: "17px",
-                fontWeight: 500,
-                color: "rgb(var(--color-white-rgb) / 0.65)",
-                margin: 0,
-                lineHeight: "1.75",
-                maxWidth: "380px",
-              }}
-            >
-              {loading
-                ? "\u00A0"
-                : `${vets.length} verified vets across California`}
-            </p>
+              <p
+                style={{
+                  fontSize: "13px",
+                  fontWeight: "700",
+                  letterSpacing: "0.10em",
+                  textTransform: "uppercase",
+                  color: "var(--color-gold)",
+                  marginBottom: "12px",
+                }}
+              >
+                California
+              </p>
+              <h1
+                style={{
+                  fontSize: "clamp(30px,5.5vw,56px)",
+                  fontWeight: "800",
+                  color: "var(--color-white)",
+                  fontFamily: "var(--font,'Urbanist',sans-serif)",
+                  marginBottom: "16px",
+                  letterSpacing: "-0.025em",
+                  lineHeight: "1.05",
+                }}
+              >
+                Find a Vet
+              </h1>
+              <p
+                style={{
+                  fontSize: "17px",
+                  fontWeight: 500,
+                  color: "rgb(var(--color-white-rgb) / 0.65)",
+                  margin: 0,
+                  lineHeight: "1.75",
+                  maxWidth: "380px",
+                }}
+              >
+                {loading
+                  ? "\u00A0"
+                  : `${vets.length} verified vets across California`}
+              </p>
+            </div>
           </div>
-        </div>
         )}
 
         <div
