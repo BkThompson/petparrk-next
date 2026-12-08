@@ -19,6 +19,7 @@ import { ArrowLeft, ArrowRight, X } from "lucide-react";
 import Logo from "../../components/Logo";
 import { svgHex } from "../../lib/tokens";
 import { smoothScroll } from "../../lib/a11y";
+import VetCleanupDialog from "../../components/admin/VetCleanupDialog";
 
 const ADMIN_EMAILS = ["bkalthompson@gmail.com", "maggie.tursi@gmail.com"];
 
@@ -2211,7 +2212,7 @@ function PriceForm({
   );
 }
 
-function PendingVetEditForm({ form, setForm, onApprove, onCancel }) {
+function PendingVetEditForm({ form, setForm, onSave, onApprove, onCancel }) {
   return (
     <div className="adm-pv-editform">
       <div className="adm-pv-fieldgrid">
@@ -2283,14 +2284,30 @@ function PendingVetEditForm({ form, setForm, onApprove, onCancel }) {
           placeholder="Staff-only notes about this vet"
         />
       </div>
+      <div className="adm-pv-editform-hint">
+        {onSave && (
+          <div>
+            <strong>Save:</strong> keeps the clinic pending.
+          </div>
+        )}
+        <div>
+          <strong>Approve:</strong> moves it to Vets as inactive. It stays hidden until you activate it.
+        </div>
+      </div>
       <div className="adm-pv-editform-actions">
         <button className="adm-b adm-b-outline" onClick={onCancel}>
           Cancel
         </button>
+        {onSave && (
+          <button className="adm-b adm-b-outline" onClick={onSave}>
+            Save
+          </button>
+        )}
         <button className="adm-b adm-b-primary" onClick={onApprove}>
-          Approve &amp; add to site
+          Approve
         </button>
       </div>
+
     </div>
   );
 }
@@ -3356,6 +3373,9 @@ export default function AdminPage() {
   const [pendingVetForm, setPendingVetForm] = useState({});
   const [pendingVetFilter, setPendingVetFilter] = useState("all");
   const [pendingVetsWithPrices, setPendingVetsWithPrices] = useState(new Set());
+  // Delete / Merge into… / duplicate-on-approve dialog (VetCleanupDialog).
+  // { mode: "delete" | "duplicates", source, matches?, onCreateAnyway? }
+  const [cleanup, setCleanup] = useState(null);
 
   // Vets
   const [vets, setVets] = useState([]);
@@ -5186,8 +5206,107 @@ export default function AdminPage() {
   }
 
   // ── Pending Vet actions ───────────────────────────────────────────
-  async function approvePendingVet(vet) {
+  // POST to the admin cleanup route with the signed-in admin's token.
+  async function adminCleanupPost(payload) {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const res = await fetch("/api/admin/vet-cleanup", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session?.access_token || ""}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+
+  // After a delete or merge: drop the clinic from whichever list showed it.
+  function handleCleanupDone(source) {
+    if (!source) return;
+    if (source.kind === "pending") {
+      setPendingVets((prev) => prev.filter((v) => String(v.id) !== String(source.id)));
+      setEditingPendingVet(null);
+    } else {
+      setVets((prev) => prev.filter((v) => String(v.id) !== String(source.id)));
+      setEditingVet(null);
+    }
+    fetchStats();
+    fetchVets();
+  }
+
+  // Save edits to a pending clinic WITHOUT approving it (e.g. fix its name).
+  // Only writes fields the pending record already has.
+  async function savePendingVet(vet) {
     const form = editingPendingVet === vet.id ? pendingVetForm : vet;
+    const skip = new Set(["id", "created_at", "status", "source"]);
+    const updates = {};
+    Object.keys(vet).forEach((k) => {
+      if (skip.has(k) || !(k in form)) return;
+      if (form[k] !== vet[k]) updates[k] = form[k];
+    });
+    if (Object.keys(updates).length === 0) {
+      setEditingPendingVet(null);
+      return;
+    }
+    const { error } = await supabase
+      .from("pending_vets")
+      .update(updates)
+      .eq("id", vet.id);
+    if (error) {
+      alert("Couldn't save: " + error.message);
+      return;
+    }
+    setPendingVets((prev) =>
+      prev.map((v) => (v.id === vet.id ? { ...v, ...updates } : v)),
+    );
+    setEditingPendingVet(null);
+  }
+
+  async function approvePendingVet(vet, opts = {}) {
+    const form = editingPendingVet === vet.id ? pendingVetForm : vet;
+    // ── Duplicate check: is this clinic already in Admin (same name or phone)?
+    // If so, offer to merge instead of creating a second record.
+    if (!opts.force) {
+      try {
+        const { matches = [] } = await adminCleanupPost({
+          action: "find_duplicates",
+          name: form.name || "",
+          phone: form.phone || "",
+          excludeKind: "pending",
+          excludeId: vet.id,
+        });
+        if (matches.length > 0) {
+          setCleanup({
+            mode: "duplicates",
+            source: {
+              kind: "pending",
+              id: String(vet.id),
+              name: vet.name,
+              phone: vet.phone,
+              status: "pending",
+              city: vet.city,
+            },
+            matches,
+            onCreateAnyway: () => {
+              setCleanup(null);
+              approvePendingVet(vet, { force: true });
+            },
+          });
+          return;
+        }
+      } catch (e) {
+        if (
+          !window.confirm(
+            `Couldn't check whether this clinic is already in Admin (${e.message}).\n\nApprove it anyway?`,
+          )
+        )
+          return;
+      }
+    }
     const slug = (form.slug || form.name)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -6827,6 +6946,9 @@ export default function AdminPage() {
         @media (hover: hover) { .adm-vet-phone:hover { text-decoration: underline; } }
         .adm-vet-addrow { display: flex; justify-content: flex-end; margin-bottom: 18px; }
         .adm-pv-editform-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--color-border); }
+        .adm-pv-editform-hint { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 4px; font-size: 14px; font-weight: 500; line-height: 1.5; color: var(--color-muted); }
+        .adm-pv-editform-hint strong { color: var(--color-navy-dark); font-weight: 700; }
+        .adm-pv-editform-hint + .adm-pv-editform-actions { margin-top: 14px; padding-top: 0; border-top: none; }
         @media (max-width: 720px) {
           .adm-pv-fieldgrid { grid-template-columns: 1fr 1fr; }
         }
@@ -8300,6 +8422,24 @@ export default function AdminPage() {
                                   {editing ? "Cancel" : "Edit"}
                                 </button>
                                 <button
+                                  className="adm-b adm-b-outline"
+                                  onClick={() =>
+                                    setCleanup({
+                                      mode: "delete",
+                                      source: {
+                                        kind: "pending",
+                                        id: String(vet.id),
+                                        name: vet.name,
+                                        phone: vet.phone,
+                                        status: "pending",
+                                        city: vet.city,
+                                      },
+                                    })
+                                  }
+                                >
+                                  Delete
+                                </button>
+                                <button
                                   className="adm-b adm-b-danger"
                                   onClick={() => rejectPendingVet(vet.id)}
                                 >
@@ -8317,6 +8457,7 @@ export default function AdminPage() {
                                 <PendingVetEditForm
                                   form={pendingVetForm}
                                   setForm={setPendingVetForm}
+                                  onSave={() => savePendingVet(vet)}
                                   onApprove={() => approvePendingVet(vet)}
                                   onCancel={() => setEditingPendingVet(null)}
                                 />
@@ -8942,14 +9083,34 @@ export default function AdminPage() {
                                     Deactivate
                                   </button>
                                 ) : (
-                                  <button
-                                    className="adm-b adm-b-primary"
-                                    onClick={() =>
-                                      startEditVet(vet, { status: "active" })
-                                    }
-                                  >
-                                    Activate
-                                  </button>
+                                  <>
+                                    <button
+                                      className="adm-b adm-b-outline"
+                                      onClick={() =>
+                                        setCleanup({
+                                          mode: "delete",
+                                          source: {
+                                            kind: "vet",
+                                            id: String(vet.id),
+                                            name: vet.name,
+                                            phone: vet.phone,
+                                            status: vet.status,
+                                            city: vet.city,
+                                          },
+                                        })
+                                      }
+                                    >
+                                      Delete
+                                    </button>
+                                    <button
+                                      className="adm-b adm-b-primary"
+                                      onClick={() =>
+                                        startEditVet(vet, { status: "active" })
+                                      }
+                                    >
+                                      Activate
+                                    </button>
+                                  </>
                                 )}
                               </div>
 
@@ -13004,6 +13165,17 @@ export default function AdminPage() {
           </div>
         </div>
       </div>
+
+      {/* ── Delete / Merge into… / duplicate check ── */}
+      <VetCleanupDialog
+        open={!!cleanup}
+        mode={cleanup?.mode}
+        source={cleanup?.source}
+        matches={cleanup?.matches || []}
+        onCreateAnyway={cleanup?.onCreateAnyway}
+        onClose={() => setCleanup(null)}
+        onDone={() => handleCleanupDone(cleanup?.source)}
+      />
 
       {/* ── Unsaved Prices Modal ── */}
       {unsavedModal && (
