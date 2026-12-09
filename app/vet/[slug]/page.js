@@ -1375,6 +1375,7 @@ export default function VetPage() {
                 color: C.navyDark,
                 fontFamily: "var(--font-urbanist,system-ui)",
                 paddingRight: "40px",
+                textWrap: "balance",
               }}
             >
               About our pricing data
@@ -1386,10 +1387,15 @@ export default function VetPage() {
                 fontWeight: 500,
                 color: C.slate,
                 lineHeight: "1.7",
+                textWrap: "pretty",
               }}
             >
-              These are verified prices and estimates, not quotes. Costs vary by
-              pet and by visit, so confirm with the clinic before you book.
+              {/* &nbsp; keeps "before you book." together so the last line is
+                  never a single word. */}
+              These are verified prices and estimates to help you plan with
+              confidence. They aren&apos;t formal quotes. Costs can vary by pet
+              and visit, so we recommend confirming with the clinic
+              before&nbsp;you&nbsp;book.
             </p>
           </div>
         </div>
