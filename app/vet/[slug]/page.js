@@ -1388,8 +1388,8 @@ export default function VetPage() {
                 lineHeight: "1.7",
               }}
             >
-              These are verified estimates, not quotes. Costs vary by pet and by
-              visit, so confirm with the clinic before you book.
+              These are verified prices and estimates, not quotes. Costs vary by
+              pet and by visit, so confirm with the clinic before you book.
             </p>
           </div>
         </div>
