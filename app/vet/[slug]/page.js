@@ -1381,7 +1381,7 @@ export default function VetPage() {
             </h2>
             <p
               style={{
-                margin: "0 0 12px",
+                margin: 0,
                 fontSize: "15px",
                 fontWeight: 500,
                 color: C.slate,
@@ -1390,18 +1390,6 @@ export default function VetPage() {
             >
               These are verified estimates, not quotes. Costs vary by pet and by
               visit, so confirm with the clinic before you book.
-            </p>
-            <p
-              style={{
-                margin: 0,
-                fontSize: "15px",
-                fontWeight: 500,
-                color: C.slate,
-                lineHeight: "1.6",
-                textWrap: "pretty",
-              }}
-            >
-              Always confirm pricing directly with your vet before booking.
             </p>
           </div>
         </div>
