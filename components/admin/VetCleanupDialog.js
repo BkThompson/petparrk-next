@@ -46,7 +46,9 @@ function describeRefs(refs) {
     const label = REF_LABELS[table] || table.replace(/_/g, " ");
     totals[label] = (totals[label] || 0) + Number(n || 0);
   });
-  return Object.entries(totals).map(([label, n]) => `${n} ${label}${n === 1 ? "" : "s"}`);
+  return Object.entries(totals).map(
+    ([label, n]) => `${n} ${label}${n === 1 ? "" : "s"}`,
+  );
 }
 
 function describeMoved(moved) {
@@ -54,13 +56,16 @@ function describeMoved(moved) {
   Object.entries(moved || {}).forEach(([key, v]) => {
     const table = key.split(".")[0];
     const label = REF_LABELS[table] || table.replace(/_/g, " ");
-    if (v.moved) parts.push(`${v.moved} ${label}${v.moved === 1 ? "" : "s"} moved`);
+    if (v.moved)
+      parts.push(`${v.moved} ${label}${v.moved === 1 ? "" : "s"} moved`);
     if (v.dropped_target_already_has_service)
       parts.push(
         `${v.dropped_target_already_has_service} ${label}${v.dropped_target_already_has_service === 1 ? "" : "s"} dropped (the clinic already had a price for that service)`,
       );
     if (v.dropped_duplicates)
-      parts.push(`${v.dropped_duplicates} duplicate ${label}${v.dropped_duplicates === 1 ? "" : "s"} dropped`);
+      parts.push(
+        `${v.dropped_duplicates} duplicate ${label}${v.dropped_duplicates === 1 ? "" : "s"} dropped`,
+      );
   });
   return parts;
 }
@@ -156,7 +161,11 @@ export default function VetCleanupDialog({
     const t = setTimeout(async () => {
       const like = `%${q.replace(/[%_]/g, "")}%`;
       const [v, p] = await Promise.all([
-        supabase.from("vets").select("id, name, phone, status, city").ilike("name", like).limit(8),
+        supabase
+          .from("vets")
+          .select("id, name, phone, status, city")
+          .ilike("name", like)
+          .limit(8),
         supabase
           .from("pending_vets")
           .select("id, name, phone, status, city")
@@ -166,8 +175,14 @@ export default function VetCleanupDialog({
       ]);
       const list = [
         ...(v.data || []).map((x) => ({ ...x, kind: "vet", id: String(x.id) })),
-        ...(p.data || []).map((x) => ({ ...x, kind: "pending", id: String(x.id) })),
-      ].filter((x) => !(x.kind === source?.kind && x.id === String(source?.id)));
+        ...(p.data || []).map((x) => ({
+          ...x,
+          kind: "pending",
+          id: String(x.id),
+        })),
+      ].filter(
+        (x) => !(x.kind === source?.kind && x.id === String(source?.id)),
+      );
       setResults(list);
     }, 250);
     return () => clearTimeout(t);
@@ -220,7 +235,10 @@ export default function VetCleanupDialog({
   }, [open]);
 
   const refsText = useMemo(() => describeRefs(preview?.references), [preview]);
-  const mergeRefsText = useMemo(() => describeRefs(mergePreview?.references), [mergePreview]);
+  const mergeRefsText = useMemo(
+    () => describeRefs(mergePreview?.references),
+    [mergePreview],
+  );
 
   if (!open || !source || typeof document === "undefined") return null;
 
@@ -229,7 +247,11 @@ export default function VetCleanupDialog({
     setBusy(true);
     setError("");
     try {
-      const r = await callCleanup({ action: "delete", kind: source.kind, id: source.id });
+      const r = await callCleanup({
+        action: "delete",
+        kind: source.kind,
+        id: source.id,
+      });
       setDone({ text: `Deleted "${source.name}".`, result: r });
       onDone?.(r);
     } catch (e) {
@@ -271,7 +293,10 @@ export default function VetCleanupDialog({
   }
 
   const canDelete = mode === "delete" && preview && !preview.blocked;
-  const title = mode === "duplicates" ? "This clinic may already be in Admin" : "Delete this clinic?";
+  const title =
+    mode === "duplicates"
+      ? "This clinic may already be in Admin"
+      : "Delete this clinic?";
 
   // Same pills as the rest of Admin (adm-ustatus, styled on the Admin page).
   const pill = (c) => (
@@ -296,14 +321,20 @@ export default function VetCleanupDialog({
           <span className="vcd-option-name">{c.name}</span>
           {c.city && <span className="vcd-option-line">{c.city}</span>}
           {c.phone && <span className="vcd-option-line">{c.phone}</span>}
-          {c.match && <span className="vcd-option-line vcd-option-match">Same {c.match}</span>}
+          {c.match && (
+            <span className="vcd-option-line vcd-option-match">
+              Same {c.match}
+            </span>
+          )}
           <span className="vcd-pill-row">{pill(c)}</span>
         </button>
       </li>
     );
   };
 
-  const showMerge = mode === "duplicates" || (preview && !(preview.blocked && refsText.length === 0));
+  const showMerge =
+    mode === "duplicates" ||
+    (preview && !(preview.blocked && refsText.length === 0));
 
   return createPortal(
     <div className="vcd-overlay" onClick={() => !busy && onClose?.()}>
@@ -315,9 +346,26 @@ export default function VetCleanupDialog({
         aria-labelledby="vcd-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <button className="vcd-close" onClick={onClose} aria-label="Close" type="button" disabled={busy}>
-          <svg width="24" height="24" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-            <path d="M4 4 L14 14 M14 4 L4 14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        <button
+          className="vcd-close"
+          onClick={onClose}
+          aria-label="Close"
+          type="button"
+          disabled={busy}
+        >
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 18 18"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M4 4 L14 14 M14 4 L4 14"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
           </svg>
         </button>
 
@@ -335,22 +383,27 @@ export default function VetCleanupDialog({
           <p className="vcd-text">{done.text}</p>
         ) : (
           <>
-            {mode === "delete" && !preview && !error && <p className="vcd-text vcd-muted">Checking…</p>}
+            {mode === "delete" && !preview && !error && (
+              <p className="vcd-text vcd-muted">Checking…</p>
+            )}
 
             {mode === "delete" && preview && (
               <>
-                {preview.blocked && refsText.length === 0 && <div className="vcd-notice">{preview.blocked}</div>}
+                {preview.blocked && refsText.length === 0 && (
+                  <div className="vcd-notice">{preview.blocked}</div>
+                )}
                 {refsText.length > 0 ? (
                   <div className="vcd-notice">
-                    This clinic still has {refsText.join(", ")}, so it can&apos;t simply be deleted. Merge it into the
-                    real clinic below: everything moves across, and then you choose whether to keep this copy (hidden)
-                    or delete it.
+                    This clinic still has {refsText.join(", ")}, so it
+                    can&apos;t simply be deleted. Merge it into the real clinic
+                    below: everything moves across, and then you choose whether
+                    to keep this copy (hidden) or delete it.
                   </div>
                 ) : (
                   !preview.blocked && (
                     <p className="vcd-text">
-                      Nothing else points at this clinic (no prices, saves or notes), so it can be deleted. This
-                      can&apos;t be undone.
+                      Nothing else points at this clinic (no prices, saves or
+                      notes), so it can be deleted. This can&apos;t be undone.
                     </p>
                   )
                 )}
@@ -359,8 +412,10 @@ export default function VetCleanupDialog({
 
             {mode === "duplicates" && (
               <p className="vcd-text">
-                A clinic with the same name or phone is already in Admin. Merge this pending entry into it (its prices
-                move across, and you choose whether to keep or delete the entry), or create a new clinic anyway.
+                A clinic with the same name or phone is already in Admin. Merge
+                this pending entry into it (its prices move across, and you
+                choose whether to keep or delete the entry), or create a new
+                clinic anyway.
               </p>
             )}
 
@@ -369,7 +424,9 @@ export default function VetCleanupDialog({
                 <label className="vcd-label" htmlFor="vcd-search">
                   {mode === "duplicates" ? "Already in Admin" : "Merge into…"}
                 </label>
-                {suggestions.length > 0 && <ul className="vcd-options">{suggestions.map(option)}</ul>}
+                {suggestions.length > 0 && (
+                  <ul className="vcd-options">{suggestions.map(option)}</ul>
+                )}
                 <input
                   id="vcd-search"
                   className="vcd-input"
@@ -378,12 +435,18 @@ export default function VetCleanupDialog({
                   onChange={(e) => setQuery(e.target.value)}
                   disabled={busy}
                 />
-                {results.length > 0 && <ul className="vcd-options">{results.map(option)}</ul>}
+                {results.length > 0 && (
+                  <ul className="vcd-options">{results.map(option)}</ul>
+                )}
 
                 {target && (
                   <>
-                    {!mergePreview && !error && <p className="vcd-text vcd-muted">Checking…</p>}
-                    {mergePreview?.blocked && <div className="vcd-notice">{mergePreview.blocked}</div>}
+                    {!mergePreview && !error && (
+                      <p className="vcd-text vcd-muted">Checking…</p>
+                    )}
+                    {mergePreview?.blocked && (
+                      <div className="vcd-notice">{mergePreview.blocked}</div>
+                    )}
                     {mergePreview && !mergePreview.blocked && (
                       <p className="vcd-text">
                         Merge into <strong>{target.name}</strong>:{" "}
@@ -394,9 +457,16 @@ export default function VetCleanupDialog({
                       </p>
                     )}
                     {mergePreview && !mergePreview.blocked && (
-                      <fieldset className="vcd-field vcd-choice" disabled={busy}>
-                        <legend className="vcd-label">Then, what happens to this copy?</legend>
-                        <label className={`vcd-radio-row${keepCopy === true ? " is-selected" : ""}`}>
+                      <fieldset
+                        className="vcd-field vcd-choice"
+                        disabled={busy}
+                      >
+                        <legend className="vcd-label">
+                          Then, what happens to this copy?
+                        </legend>
+                        <label
+                          className={`vcd-radio-row${keepCopy === true ? " is-selected" : ""}`}
+                        >
                           <input
                             type="radio"
                             name="vcd-keep"
@@ -406,9 +476,15 @@ export default function VetCleanupDialog({
                               setArmed(null);
                             }}
                           />
-                          Keep it, hidden ({source.kind === "pending" ? "marked rejected" : "stays inactive"})
+                          Keep it, hidden (
+                          {source.kind === "pending"
+                            ? "marked rejected"
+                            : "stays inactive"}
+                          )
                         </label>
-                        <label className={`vcd-radio-row${keepCopy === false ? " is-selected" : ""}`}>
+                        <label
+                          className={`vcd-radio-row${keepCopy === false ? " is-selected" : ""}`}
+                        >
                           <input
                             type="radio"
                             name="vcd-keep"
@@ -438,17 +514,36 @@ export default function VetCleanupDialog({
             </button>
           ) : (
             <>
-              <button type="button" className="vcd-cancel-btn" onClick={onClose} disabled={busy}>
+              <button
+                type="button"
+                className="vcd-cancel-btn"
+                onClick={onClose}
+                disabled={busy}
+              >
                 Cancel
               </button>
               {mode === "duplicates" && onCreateAnyway && (
-                <button type="button" className="vcd-cancel-btn" onClick={onCreateAnyway} disabled={busy}>
+                <button
+                  type="button"
+                  className="vcd-cancel-btn"
+                  onClick={onCreateAnyway}
+                  disabled={busy}
+                >
                   Create new clinic anyway
                 </button>
               )}
               {canDelete && !target && (
-                <button type="button" className="vcd-submit-btn" onClick={doDelete} disabled={busy}>
-                  {busy ? "Deleting…" : armed === "delete" ? "Yes, delete permanently" : "Delete"}
+                <button
+                  type="button"
+                  className="vcd-submit-btn"
+                  onClick={doDelete}
+                  disabled={busy}
+                >
+                  {busy
+                    ? "Deleting…"
+                    : armed === "delete"
+                      ? "Yes, delete permanently"
+                      : "Delete"}
                 </button>
               )}
               {target && mergePreview && !mergePreview.blocked && (
@@ -457,7 +552,11 @@ export default function VetCleanupDialog({
                   className="vcd-submit-btn"
                   onClick={doMerge}
                   disabled={busy || keepCopy === null}
-                  title={keepCopy === null ? "Choose whether to keep or delete the copy first" : undefined}
+                  title={
+                    keepCopy === null
+                      ? "Choose whether to keep or delete the copy first"
+                      : undefined
+                  }
                 >
                   {busy
                     ? "Merging…"
@@ -567,7 +666,7 @@ export default function VetCleanupDialog({
           display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
         }
         .vcd-cancel-btn {
-          background: var(--color-white); color: ${C.navyDark}; border: 1.5px solid ${C.border};
+          background: var(--color-white); color: ${C.navyDark}; border: 2px solid ${C.border};
           transition: background 0.15s, color 0.15s, border-color 0.15s;
         }
         @media (hover: hover) {

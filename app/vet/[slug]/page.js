@@ -1405,11 +1405,21 @@ export default function VetPage() {
           until then the current maze header below. */}
       {heroArt("listing") ? (
         <HeroBanner art={heroArt("listing")} variant="listing">
-          <h1 className="hb-h1" style={{ overflowWrap: "break-word" }}>
+          {/* The other banners have a small label above the headline. This
+              page has none, so its headline sat about 30px higher than theirs.
+              An invisible label of the same size keeps the headline on the
+              same line as every other page, at every screen size. */}
+          <p className="hb-eyebrow" aria-hidden="true" style={{ visibility: "hidden" }}>
+            &nbsp;
+          </p>
+          <h1
+            className="hb-h1"
+            style={{ overflowWrap: "break-word", marginBottom: "10px" }}
+          >
             {vet.name.replace(/ (\S+)$/, "\u00A0$1")}
           </h1>
           {locationLine && (
-            <p className="hb-lede" style={{ marginBottom: "16px" }}>
+            <p className="hb-lede" style={{ marginBottom: "10px" }}>
               {locationLine}
             </p>
           )}
