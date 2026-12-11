@@ -383,8 +383,11 @@ export async function POST(request) {
     if (!list || list.length === 0) return null;
     const ok = list.filter((r) => compatible(r, rowPhone, rowCity));
     if (ok.length <= 1) return ok[0] || null;
+    // Same name AND same phone is the same clinic, even when Admin holds it
+    // twice (e.g. two identical pending entries for TotalCare). Take the
+    // first rather than creating a third copy.
     const samePhone = ok.filter((r) => rowPhone && last10(r.phone) === rowPhone);
-    if (samePhone.length === 1) return samePhone[0];
+    if (samePhone.length >= 1) return samePhone[0];
     const sameCity = ok.filter((r) => rowCity && cityKey(r.city) === rowCity);
     if (sameCity.length === 1) return sameCity[0];
     return null; // still ambiguous — don't guess
