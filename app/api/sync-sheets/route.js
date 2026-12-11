@@ -10,6 +10,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { requireAdmin } from "@/lib/adminAuth";
+import { getSheetsAccessToken, hasServiceAccount } from "@/lib/googleSheetsAuth";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -194,12 +195,29 @@ function parseBoolean(val) {
   return null;
 }
 
+// Reads the call sheet. With GOOGLE_SERVICE_ACCOUNT_EMAIL and
+// GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY set, it signs in as the service account,
+// so the sheet can stay private (shared only with that address). Without them
+// it falls back to the API key, which needs "anyone with the link can view".
+// See lib/googleSheetsAuth.js for setup.
 async function fetchSheetRows(sheetId, tabName) {
   const encodedTab = encodeURIComponent(tabName);
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodedTab}!A4:AM2000?key=${PLACES_KEY}`;
-  const res = await fetch(url);
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodedTab}!A4:AM2000`;
+  const token = await getSheetsAccessToken();
+  const res = token
+    ? await fetch(base, { headers: { Authorization: `Bearer ${token}` } })
+    : await fetch(`${base}?key=${PLACES_KEY}`);
   const data = await res.json();
-  if (data.error) throw new Error(data.error.message);
+  if (data.error) {
+    if (data.error.status === "PERMISSION_DENIED") {
+      throw new Error(
+        token
+          ? `The service account (${process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL}) can't open this sheet. Share the sheet with that address as Viewer.`
+          : "This sheet isn't readable with the API key. Either set GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY and share the sheet with that address, or set the sheet's General access to \"Anyone with the link\" (Viewer).",
+      );
+    }
+    throw new Error(data.error.message);
+  }
   return data.values || [];
 }
 
@@ -259,9 +277,15 @@ export async function POST(request) {
     // No body, or not JSON. Nothing to accept; carry on.
   }
 
-  if (!PLACES_KEY) {
+  // The API key is only used to read the sheets, and the service account
+  // replaces it for that, so it's required only when there's no service
+  // account.
+  if (!hasServiceAccount() && !PLACES_KEY) {
     return Response.json(
-      { error: "Missing GOOGLE_PLACES_API_KEY" },
+      {
+        error:
+          "Missing Google credentials: set GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY (or GOOGLE_PLACES_API_KEY).",
+      },
       { status: 500 },
     );
   }
@@ -274,11 +298,11 @@ export async function POST(request) {
 
   const existingVets = await loadAll(
     "vets",
-    "id, name, phone, accepting_new_patients, carecredit, internal_notes, pricing_note",
+    "id, name, phone, city, accepting_new_patients, carecredit, internal_notes, pricing_note",
   );
   const existingPending = await loadAll(
     "pending_vets",
-    "id, name, phone, accepting_new_patients, carecredit, internal_notes, pricing_note",
+    "id, name, phone, city, accepting_new_patients, carecredit, internal_notes, pricing_note",
   );
 
   const existingPrices = await loadAll(
@@ -313,25 +337,58 @@ export async function POST(request) {
     `Sync: Loaded ${existingVets.length} vets, ${existingPending.length} pending vets, ${existingPrices.length} existing prices`,
   );
 
+  // Every lookup holds a LIST of records, not one. Several different clinics
+  // share a name ("Kensington Veterinary Hospital" in Berkeley and in San
+  // Diego; "Grand Animal Hospital" in Diamond Bar and San Diego) and some
+  // chains share a phone (Modern Animal's 866 number). A single-value map
+  // kept only the last record, so both sheet rows were written into the same
+  // clinic and the other one was never updated. pickRecord() below chooses
+  // among the candidates using the row's phone and city.
+  const addTo = (map, key, v) => {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(v);
+  };
   const vetsByExactName = new Map();
   const vetsByRelaxedName = new Map();
   const vetsByPhone = new Map();
   existingVets.forEach((v) => {
-    vetsByExactName.set(normalize(v.name), v);
-    const relaxed = relaxName(v.name);
-    if (relaxed) vetsByRelaxedName.set(relaxed, v);
-    if (v.phone) vetsByPhone.set(v.phone.replace(/\D/g, ""), v);
+    addTo(vetsByExactName, normalize(v.name), v);
+    addTo(vetsByRelaxedName, relaxName(v.name), v);
+    if (v.phone) addTo(vetsByPhone, v.phone.replace(/\D/g, ""), v);
   });
 
   const pendingByExactName = new Map();
   const pendingByRelaxedName = new Map();
   const pendingByPhone = new Map();
   existingPending.forEach((v) => {
-    pendingByExactName.set(normalize(v.name), v);
-    const relaxed = relaxName(v.name);
-    if (relaxed) pendingByRelaxedName.set(relaxed, v);
-    if (v.phone) pendingByPhone.set(v.phone.replace(/\D/g, ""), v);
+    addTo(pendingByExactName, normalize(v.name), v);
+    addTo(pendingByRelaxedName, relaxName(v.name), v);
+    if (v.phone) addTo(pendingByPhone, v.phone.replace(/\D/g, ""), v);
   });
+
+  const last10 = (d) => (d || "").replace(/\D/g, "").slice(-10);
+  const cityKey = (c) => (c || "").toLowerCase().replace(/[^a-z]/g, "");
+  // A record is a different clinic when BOTH its phone and its city are known
+  // and BOTH differ from the row's. Missing data on either side never rules a
+  // record out, so clinics with no city in Admin still match as before.
+  function compatible(rec, rowPhone, rowCity) {
+    const rp = last10(rec.phone);
+    const rc = cityKey(rec.city);
+    const phoneDiffers = rp && rowPhone && rp !== rowPhone;
+    const cityDiffers = rc && rowCity && rc !== rowCity;
+    return !(phoneDiffers && cityDiffers);
+  }
+  function pickRecord(list, rowPhone, rowCity) {
+    if (!list || list.length === 0) return null;
+    const ok = list.filter((r) => compatible(r, rowPhone, rowCity));
+    if (ok.length <= 1) return ok[0] || null;
+    const samePhone = ok.filter((r) => rowPhone && last10(r.phone) === rowPhone);
+    if (samePhone.length === 1) return samePhone[0];
+    const sameCity = ok.filter((r) => rowCity && cityKey(r.city) === rowCity);
+    if (sameCity.length === 1) return sameCity[0];
+    return null; // still ambiguous — don't guess
+  }
 
   const scheduledByExactName = new Map();
   const scheduledByRelaxedName = new Map();
@@ -372,14 +429,26 @@ export async function POST(request) {
   const priceInserts = [];
   const vetFlagUpdates = [];
 
+  // Read every sheet first, so a phone number shared by several clinics
+  // (a chain's central line) can be recognised and not used to match.
+  const sheetRows = [];
   for (const sheet of SHEETS) {
-    let rows;
     try {
-      rows = await fetchSheetRows(sheet.id, sheet.tab);
+      sheetRows.push({ sheet, rows: await fetchSheetRows(sheet.id, sheet.tab) });
     } catch (err) {
       results.errors.push(`${sheet.region}: ${err.message}`);
-      continue;
     }
+  }
+  const phoneUse = new Map();
+  for (const { rows } of sheetRows) {
+    for (const row of rows) {
+      const d = last10(row[COL.phone]);
+      if (d) phoneUse.set(d, (phoneUse.get(d) || 0) + 1);
+    }
+  }
+  const matchedVetKeys = new Map(); // "v:<id>" / "p:<id>" -> sheet name, for every Got Prices row matched to an existing clinic
+
+  for (const { sheet, rows } of sheetRows) {
 
     for (const row of rows) {
       const callStatus = (row[COL.callStatus] || "").trim();
@@ -410,9 +479,20 @@ export async function POST(request) {
       let existingRecord = null;
       let matchType = null;
 
+      const rowPhone = last10(phoneDigits);
+      const rowCity = cityKey(city);
+      // A phone used by more than one row in the sheets is a shared line
+      // (e.g. a chain's 866 number), so it can't identify one clinic.
+      const phoneUsable = rowPhone && (phoneUse.get(rowPhone) || 0) <= 1;
+      const byPhone = (map) => {
+        if (!phoneUsable) return null;
+        const list = map.get(phoneDigits) || [];
+        return list.length === 1 ? list[0] : null;
+      };
+
       let hit =
-        vetsByExactName.get(normalizedName) ||
-        (phoneDigits && vetsByPhone.get(phoneDigits));
+        pickRecord(vetsByExactName.get(normalizedName), rowPhone, rowCity) ||
+        byPhone(vetsByPhone);
       if (hit) {
         vetRef = { type: "vet", id: hit.id };
         existingRecord = hit;
@@ -421,8 +501,8 @@ export async function POST(request) {
 
       if (!vetRef) {
         hit =
-          pendingByExactName.get(normalizedName) ||
-          (phoneDigits && pendingByPhone.get(phoneDigits));
+          pickRecord(pendingByExactName.get(normalizedName), rowPhone, rowCity) ||
+          byPhone(pendingByPhone);
         if (hit) {
           vetRef = { type: "pending", id: hit.id };
           existingRecord = hit;
@@ -431,13 +511,17 @@ export async function POST(request) {
       }
 
       if (!vetRef && relaxedName) {
-        hit = vetsByRelaxedName.get(relaxedName);
+        hit = pickRecord(vetsByRelaxedName.get(relaxedName), rowPhone, rowCity);
         if (hit) {
           vetRef = { type: "vet", id: hit.id };
           existingRecord = hit;
           matchType = "relaxed";
         } else {
-          hit = pendingByRelaxedName.get(relaxedName);
+          hit = pickRecord(
+            pendingByRelaxedName.get(relaxedName),
+            rowPhone,
+            rowCity,
+          );
           if (hit) {
             vetRef = { type: "pending", id: hit.id };
             existingRecord = hit;
@@ -445,10 +529,11 @@ export async function POST(request) {
           }
         }
       }
+      if (vetRef) matchedVetKeys.set(`${vetRef.type === "vet" ? "v" : "p"}:${vetRef.id}`, name);
 
       if (!vetRef) {
         let scheduledIdx = scheduledByExactName.get(normalizedName);
-        if (scheduledIdx == null && phoneDigits)
+        if (scheduledIdx == null && phoneUsable)
           scheduledIdx = scheduledByPhone.get(phoneDigits);
         if (scheduledIdx == null && relaxedName)
           scheduledIdx = scheduledByRelaxedName.get(relaxedName);
@@ -487,7 +572,7 @@ export async function POST(request) {
         });
         scheduledByExactName.set(normalizedName, idx);
         if (relaxedName) scheduledByRelaxedName.set(relaxedName, idx);
-        if (phoneDigits) scheduledByPhone.set(phoneDigits, idx);
+        if (phoneUsable) scheduledByPhone.set(phoneDigits, idx);
 
         vetRef = { type: "scheduled", index: idx };
         matchType = "created";
@@ -798,8 +883,50 @@ export async function POST(request) {
     ? priceInserts.filter((p) => p._vetRef.type === "scheduled").length
     : 0;
 
+  // ── Emptied cells ──
+  // Reconciliation above only visits services that HAVE a value in the sheet,
+  // so clearing a wrong price in the sheet used to leave the old price live
+  // forever. For every clinic on a Got Prices row, a sheet-sourced price for a
+  // service whose cell is now empty is removed too. Only source='sheet' rows
+  // are touched, and never when Admin has taken the service over.
+  const sheetServiceIds = new Set(
+    SERVICE_MAP.map((svc) => serviceMap[normalize(svc.name)]).filter(Boolean),
+  );
+  const serviceNameById = new Map(
+    (services || []).map((sv) => [sv.id, sv.name]),
+  );
+  function emptiedRows(groups) {
+    const out = [];
+    for (const [vsKey, existing] of pricesByVetService) {
+      if (groups.has(vsKey)) continue;
+      const cut = vsKey.lastIndexOf(":");
+      const vetKey = vsKey.slice(0, cut);
+      const serviceId = existing[0]?.service_id;
+      if (!matchedVetKeys.has(vetKey) || !sheetServiceIds.has(serviceId))
+        continue;
+      if (existing.some(isOwned)) continue;
+      for (const r of existing.filter((x) => x.source === "sheet")) {
+        out.push({
+          row: r,
+          text: `${matchedVetKeys.get(vetKey)} — ${
+            serviceNameById.get(serviceId) || "price"
+          }: ${
+            r.call_for_quote
+              ? "call for quote"
+              : `$${r.price_low}${r.price_high ? "–$" + r.price_high : ""}`
+          } (cell now empty)`,
+        });
+      }
+    }
+    return out;
+  }
+
   if (dryRun) {
     const groups = planGroups(null);
+    for (const e of emptiedRows(groups)) {
+      results.pricesRemoved++;
+      results.removedList.push(e.text);
+    }
     for (const g of groups.values()) {
       const existing = pricesByVetService.get(g.vsKey) || [];
       const existingSheet = existing.filter((r) => r.source === "sheet");
@@ -911,6 +1038,11 @@ export async function POST(request) {
   // 3. Reconcile prices per vet+service.
   const groups = planGroups((idx) => createdVetIds[idx]);
   const idsToDelete = [];
+  for (const e of emptiedRows(groups)) {
+    idsToDelete.push(e.row.id);
+    results.pricesRemoved++;
+    results.removedList.push(e.text);
+  }
   const pricesToInsert = [];
   const conflictKeysToFlag = []; // { vetId, isPending, serviceId }
   const sheetValueUpdates = []; // { ids:[], text } — for locked groups
