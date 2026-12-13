@@ -273,7 +273,6 @@ function planPatch(row, plan, next) {
   return { payment_plans: yes, payment_plans_declined: no };
 }
 
-
 const OWNERSHIP_TYPES = ["Independent", "Corporate", "Other"];
 const STATUS_TYPES = ["active", "inactive", "pending"];
 
@@ -534,6 +533,298 @@ function cleanWebsiteUrl(url) {
 // longitude so "vets near you" can rank by real distance — before the backfill
 // only 24 of 79 had them, because nothing recorded them at approval. Using the
 // one Google call for both avoids paying for it twice.
+//
+// Vet types in the shape the vets table accepts. The database only allows
+// the eleven types in VET_TYPES (check constraint vets_vet_type_allowed), but
+// pending clinics hold them as plain text: "General Practice", a sheet's
+// "General Practice, Emergency", and on 900 of them a JSON string,
+// '["General Practice"]'. Wrapping that string in an array as-is is what made
+// approvals fail. Unknown words are dropped rather than failing the approval;
+// nothing left means General Practice, the same default as before.
+// (VET_TYPES is defined near the top of this file.)
+function normalizeVetTypes(value) {
+  let parts = value;
+  if (typeof parts === "string") {
+    const s = parts.trim();
+    if (s.startsWith("[")) {
+      try {
+        parts = JSON.parse(s);
+      } catch {
+        parts = s.replace(/[[\]"]/g, "");
+      }
+    }
+  }
+  if (!Array.isArray(parts)) parts = String(parts || "").split(/[,;|]/);
+  const key = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^a-z]/g, "");
+  const byKey = new Map(VET_TYPES.map((t) => [key(t), t]));
+  const synonyms = [
+    [/emergency|^er$/, "Emergency"],
+    [/urgent/, "Urgent Care"],
+    [/special/, "Specialty"],
+    [/holistic/, "Holistic"],
+    [/lowcost|nonprofit/, "Low-Cost / Non-Profit"],
+    [/vaccin/, "Vaccine Clinic"],
+    [/shelter|humane|spca/, "Animal Shelter"],
+    [/mobile|housecall/, "Mobile Vet / House Call"],
+    [/spay|neuter/, "Spay / Neuter Clinic"],
+    [/general|practice/, "General Practice"],
+    [/^hospital$/, "Hospital"],
+  ];
+  const out = [];
+  for (const p of parts.flat()) {
+    const k = key(p);
+    if (!k) continue;
+    const t = byKey.get(k) || synonyms.find(([re]) => re.test(k))?.[1];
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out.length ? out : ["General Practice"];
+}
+
+// ── Verify queue helpers ────────────────────────────────────────────
+// Chains whose clinics are corporate-owned. Only a suggestion in the queue:
+// the person still ticks Ownership. Matched on the name or the website.
+const CORPORATE_CHAINS = [
+  ["VCA", /\bvca\b|vcahospitals/],
+  ["Banfield", /banfield/],
+  ["BluePearl", /blue\s?pearl/],
+  ["Modern Animal", /modern animal|modernanimal/],
+  ["Vetco / Petco", /\bvetco|\bpetco/],
+  ["Thrive", /\bthrive\b|thrivepet/],
+  ["Mission Pet Health", /mission pet/],
+  ["MedVet", /medvet/],
+  ["Ethos", /\bethos\b|ethosvet/],
+  ["Small Door", /small door|smalldoor/],
+  ["Bond Vet", /bond vet|bondvet/],
+  ["Heart + Paw", /heart\s?\+?\s?paw|heartandpaw/],
+  ["PetSmart / Banfield", /petsmart/],
+  ["Pet Supplies Plus", /pet supplies plus/],
+];
+function corporateChain(form) {
+  const hay = `${form?.name || ""} ${form?.website || ""}`.toLowerCase();
+  const hit = CORPORATE_CHAINS.find(([, re]) => re.test(hay));
+  return hit ? hit[0] : null;
+}
+// Things worth a closer look, worked out from the form itself (no lookups).
+function queueHints(form) {
+  const out = [];
+  const digits = String(form?.phone || "").replace(/\D/g, "");
+  if (!form?.address) out.push("No address");
+  if (!/^\d{5}$/.test(String(form?.zip_code || "").trim()))
+    out.push("ZIP isn't 5 digits");
+  if (digits.length !== 10 && !(digits.length === 11 && digits[0] === "1"))
+    out.push("Phone isn't 10 digits");
+  if (!form?.website) out.push("No website");
+  if (!String(form?.hours || "").trim()) out.push("No hours");
+  if (!form?.neighborhood) out.push("No neighborhood");
+  if (!form?.ownership) out.push("No ownership");
+  return out;
+}
+// ── Verify findings comparison ──
+// The research findings (table vet_verify_findings, written by Claude) are
+// compared with the form loosely, so formatting alone
+// ("Blvd" vs "Boulevard", "8am" vs "8:00 am", www. or not) never shows as a
+// difference. Only a real disagreement needs a person.
+const STREET_WORDS = {
+  street: "st",
+  avenue: "ave",
+  av: "ave",
+  boulevard: "blvd",
+  road: "rd",
+  drive: "dr",
+  highway: "hwy",
+  parkway: "pkwy",
+  lane: "ln",
+  court: "ct",
+  place: "pl",
+  circle: "cir",
+  square: "sq",
+  terrace: "ter",
+  way: "way",
+  north: "n",
+  south: "s",
+  east: "e",
+  west: "w",
+  suite: "",
+  ste: "",
+  unit: "",
+};
+function normStreet(a) {
+  const words = String(a || "")
+    .toLowerCase()
+    .replace(/#\s*\w+/g, " ")
+    .replace(/[.,]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (["suite", "ste", "unit", "apt"].includes(w)) {
+      i++; // drop the unit number too
+      continue;
+    }
+    const m = STREET_WORDS[w];
+    if (m !== "") out.push(m ?? w);
+  }
+  return out.join(" ");
+}
+const normPhone = (p) =>
+  String(p || "")
+    .replace(/\D/g, "")
+    .slice(-10);
+const normSite = (u) =>
+  String(u || "")
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split(/[/?#]/)[0];
+function normHours(h) {
+  return String(h || "")
+    .toLowerCase()
+    .replace(/a\.m\./g, "am")
+    .replace(/p\.m\./g, "pm")
+    .replace(/noon/g, "12pm")
+    .replace(/[–—]|\bto\b/g, "-")
+    .replace(/:00/g, "")
+    .replace(/\s+/g, "");
+}
+const normWord = (s) =>
+  String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+
+// One row per checklist item: what Admin has, what the research found, and
+// whether they agree. `apply` is the change to the form if the person uses it.
+function findingRows(form, found) {
+  if (!found) return [];
+  const f = form || {};
+  const g = found;
+  const row = (key, label, current, value, same, apply, source) => ({
+    key,
+    label,
+    current: current || "",
+    value: value || "",
+    state: !value ? "none" : !current ? "fill" : same ? "match" : "diff",
+    apply,
+    source,
+  });
+  const curAddr = [f.address, f.zip_code].filter(Boolean).join(", ");
+  const newAddr = [g.address.value, g.address.zip].filter(Boolean).join(", ");
+  const addrSame =
+    !!g.address.value &&
+    normStreet(f.address) === normStreet(g.address.value) &&
+    (!g.address.zip || String(f.zip_code || "").trim() === g.address.zip);
+  const own = g.ownership.value
+    ? g.ownership.value +
+      (g.ownership.value === "Corporate" && g.ownership.group
+        ? ` (${g.ownership.group})`
+        : "")
+    : "";
+  return [
+    row(
+      "address",
+      "Address & ZIP",
+      curAddr,
+      newAddr,
+      addrSame,
+      {
+        ...(g.address.value ? { address: g.address.value } : {}),
+        ...(g.address.zip ? { zip_code: g.address.zip } : {}),
+      },
+      g.address.source,
+    ),
+    row(
+      "phone",
+      "Phone",
+      f.phone,
+      g.phone.value,
+      normPhone(f.phone) === normPhone(g.phone.value),
+      { phone: g.phone.value },
+      g.phone.source,
+    ),
+    row(
+      "website",
+      "Website",
+      f.website,
+      g.website.value,
+      normSite(f.website) === normSite(g.website.value),
+      { website: g.website.value },
+      g.website.source,
+    ),
+    row(
+      "hours",
+      "Hours",
+      f.hours,
+      g.hours.value,
+      normHours(f.hours) === normHours(g.hours.value),
+      { hours: g.hours.value },
+      g.hours.source,
+    ),
+    row(
+      "neighborhood",
+      "Neighborhood",
+      f.neighborhood,
+      g.neighborhood.value,
+      normWord(f.neighborhood) === normWord(g.neighborhood.value),
+      { neighborhood: g.neighborhood.value },
+      g.neighborhood.source,
+    ),
+    row(
+      "ownership",
+      "Ownership",
+      f.ownership,
+      own,
+      f.ownership === g.ownership.value,
+      { ownership: g.ownership.value },
+      g.ownership.source,
+    ),
+    // Vet type isn't on the checklist, but the research reports it too.
+    ...(g.vet_type?.value?.length
+      ? [
+          row(
+            "vet_type",
+            "Vet type",
+            normalizeVetTypes(f.vet_type).join(", "),
+            normalizeVetTypes(g.vet_type.value).join(", "),
+            normalizeVetTypes(f.vet_type).slice().sort().join("|") ===
+              normalizeVetTypes(g.vet_type.value).slice().sort().join("|"),
+            { vet_type: normalizeVetTypes(g.vet_type.value) },
+            g.vet_type.source,
+          ),
+        ]
+      : []),
+  ];
+}
+function todayISO() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// A page address (slug) no other clinic has. Name first; if that's taken,
+// name + city; then a number. Nothing in the database enforces unique slugs,
+// and /vet/<slug> opens whichever clinic it finds first.
+async function uniqueVetSlug(name, city) {
+  const slugify = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+  const base = slugify(name) || "clinic";
+  const { data } = await supabase
+    .from("vets")
+    .select("slug")
+    .like("slug", `${base}%`);
+  const taken = new Set((data || []).map((r) => r.slug));
+  if (!taken.has(base)) return base;
+  const withCity = city ? `${base}-${slugify(city)}` : base;
+  let slug = withCity;
+  for (let n = 2; taken.has(slug); n++) slug = `${withCity}-${n}`;
+  return slug;
+}
+
 async function lookupAddress(address, city, zipCode) {
   try {
     const {
@@ -1699,9 +1990,9 @@ function VetForm({
           Payment &amp; deposits <span className="adm-note-tag">Public</span>
         </label>
         <p className="adm-vet-lookup-hint" style={{ margin: "0 0 8px" }}>
-          When money is owed, e.g. "Deposit may be required at check-in.
-          Payment due in full at time of service." Leave blank if the clinic
-          hasn't said.
+          When money is owed, e.g. "Deposit may be required at check-in. Payment
+          due in full at time of service." Leave blank if the clinic hasn't
+          said.
         </p>
         <RichTextEditor
           value={form.deposit_policy || ""}
@@ -2291,7 +2582,8 @@ function PendingVetEditForm({ form, setForm, onSave, onApprove, onCancel }) {
           </div>
         )}
         <div>
-          <strong>Approve:</strong> moves it to Vets as inactive. It stays hidden until you activate it.
+          <strong>Approve:</strong> moves it to Vets as inactive. It stays
+          hidden until you activate it.
         </div>
       </div>
       <div className="adm-pv-editform-actions">
@@ -2307,7 +2599,6 @@ function PendingVetEditForm({ form, setForm, onSave, onApprove, onCancel }) {
           Approve
         </button>
       </div>
-
     </div>
   );
 }
@@ -3373,6 +3664,10 @@ export default function AdminPage() {
   const [pendingVetForm, setPendingVetForm] = useState({});
   const [pendingVetFilter, setPendingVetFilter] = useState("all");
   const [pendingVetsWithPrices, setPendingVetsWithPrices] = useState(new Set());
+  // Bulk approve on the Pending Vets tab.
+  // phase: "idle" | "confirm" | "running" | "done"
+  const [bulkApprove, setBulkApprove] = useState({ phase: "idle" });
+  const bulkStopRef = useRef(false);
   // Delete / Merge into… / duplicate-on-approve dialog (VetCleanupDialog).
   // { mode: "delete" | "duplicates", source, matches?, onCreateAnyway? }
   const [cleanup, setCleanup] = useState(null);
@@ -3386,6 +3681,23 @@ export default function AdminPage() {
   const [editingVet, setEditingVet] = useState(null);
   const [vetForm, setVetForm] = useState({});
   const [vetSaving, setVetSaving] = useState(false);
+  // Verify queue (Vets tab): Inactive clinics one at a time.
+  // { area, ids: [vet ids, fixed when started], pos, done } or null.
+  const [vetQueue, setVetQueue] = useState(null);
+  const [vetQueueArea, setVetQueueArea] = useState("all");
+  // Prices behind the clinic on screen: { vetId, sheet, other, last }.
+  const [vetQueueInfo, setVetQueueInfo] = useState(null);
+  // Research findings for the clinic on screen (vet_verify_findings):
+  // { vetId, loading, error, missing, found, sources, checkedAt, filled: [keys] }
+  const [vetFind, setVetFind] = useState(null);
+  const vetFindCache = useRef(new Map()); // vetId -> { found, sources }
+  const queueVetIdRef = useRef(null); // which clinic the queue is showing
+  // Clinics the automatic research couldn't fully confirm: vetId -> reasons.
+  const [vetNeedsLook, setVetNeedsLook] = useState(new Map());
+  // "Fill neighborhoods & map pins" (Vets tab): one address lookup per clinic
+  // that is missing either. Only empty fields are written.
+  const [geoFill, setGeoFill] = useState({ phase: "idle" });
+  const geoStopRef = useRef(false);
   const [showAddVet, setShowAddVet] = useState(false);
   const [addVetForm, setAddVetForm] = useState({
     name: "",
@@ -3902,8 +4214,22 @@ export default function AdminPage() {
 
   async function fetchVets() {
     setVetsLoading(true);
-    const { data } = await supabase.from("vets").select("*").order("name");
-    setVets(data || []);
+    // Paged: the API returns at most 1,000 rows per request, and there are
+    // now well over 1,000 clinics. A single request silently showed only the
+    // first 1,000 by name.
+    let all = [];
+    for (let from = 0; ; from += 1000) {
+      const { data } = await supabase
+        .from("vets")
+        .select("*")
+        .order("name")
+        .order("id")
+        .range(from, from + 999);
+      if (!data || data.length === 0) break;
+      all = all.concat(data);
+      if (data.length < 1000) break;
+    }
+    setVets(all);
     setVetsLoading(false);
   }
 
@@ -4380,10 +4706,10 @@ export default function AdminPage() {
           .update({ status: "approved" })
           .eq("id", vetToSave.id);
       } else {
-        const slug = (vetToSave.slug || vetToSave.name)
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "");
+        const slug = await uniqueVetSlug(
+          vetToSave.slug || vetToSave.name,
+          vetToSave.city,
+        );
         // ── Auto-lookup neighborhood from Google Geocoding API ──
         const geo = await lookupAddress(
           vetToSave.address,
@@ -4404,14 +4730,10 @@ export default function AdminPage() {
             // ── cleanWebsiteUrl applied here ──
             website: cleanWebsiteUrl(vetToSave.website),
             hours: vetToSave.hours,
-            neighborhood: autoNeighborhood || vetToSave.neighborhood || null,
+            neighborhood: vetToSave.neighborhood || autoNeighborhood || null,
             latitude: geo.latitude ?? null,
             longitude: geo.longitude ?? null,
-            vet_type: vetToSave.vet_type
-              ? Array.isArray(vetToSave.vet_type)
-                ? vetToSave.vet_type
-                : [vetToSave.vet_type]
-              : ["General Practice"],
+            vet_type: normalizeVetTypes(vetToSave.vet_type),
             accepting_new_patients: null,
             // Unknown stays unknown rather than becoming a published "does
             // not accept CareCredit" — but a real answer given on the call
@@ -5220,7 +5542,8 @@ export default function AdminPage() {
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok)
+      throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }
 
@@ -5228,7 +5551,9 @@ export default function AdminPage() {
   function handleCleanupDone(source) {
     if (!source) return;
     if (source.kind === "pending") {
-      setPendingVets((prev) => prev.filter((v) => String(v.id) !== String(source.id)));
+      setPendingVets((prev) =>
+        prev.filter((v) => String(v.id) !== String(source.id)),
+      );
       setEditingPendingVet(null);
     } else {
       setVets((prev) => prev.filter((v) => String(v.id) !== String(source.id)));
@@ -5307,68 +5632,70 @@ export default function AdminPage() {
           return;
       }
     }
-    const slug = (form.slug || form.name)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "");
+    // Unique page address: same-name clinics in different towns used to get
+    // the same slug, so /vet/<slug> could open the wrong clinic.
+    const slug = await uniqueVetSlug(form.slug || form.name, form.city);
     // ── Auto-lookup neighborhood from Google Geocoding API ──
     const geo = await lookupAddress(form.address, form.city, form.zip_code);
     const autoNeighborhood = geo.neighborhood || null;
-    const { error } = await supabase.from("vets").insert({
-      name: form.name,
-      slug,
-      address: form.address,
-      city: form.city,
-      state: form.state || null,
-      zip_code: form.zip_code,
-      phone: form.phone,
-      // ── cleanWebsiteUrl strips tracking params automatically ──
-      website: cleanWebsiteUrl(form.website),
-      hours: form.hours,
-      // ── neighborhood: auto-lookup first, then manual entry, then null ──
-      neighborhood: autoNeighborhood || form.neighborhood || null,
-      latitude: geo.latitude ?? null,
-      longitude: geo.longitude ?? null,
-      vet_type: form.vet_type
-        ? Array.isArray(form.vet_type)
-          ? form.vet_type
-          : [form.vet_type]
-        : ["General Practice"],
-      accepting_new_patients: form.accepting_new_patients ?? null,
-      // Null means nobody asked, and it has to survive approval. This used to
-      // be `?? false`, which recorded every unasked clinic as refusing
-      // CareCredit and published that as a red "not accepted" pill.
-      carecredit: form.carecredit ?? null,
-      // Carried through approval alongside CareCredit. Without these,
-      // plans recorded on a pending clinic were captured and then
-      // dropped the moment it was approved.
-      payment_plans: form.payment_plans || [],
-      payment_plans_declined: form.payment_plans_declined || [],
-      status: "inactive",
-      internal_notes: form.notes || form.internal_notes || null,
-      // Carried through approval. The sync can put a pricing note on a pending
-      // vet from column AM, and without this it was captured and then dropped
-      // the moment Susan approved them.
-      pricing_note: form.pricing_note || null,
-    });
-    if (error) {
-      alert("Error approving: " + error.message);
+    // The new id comes straight back from the insert. It used to be fetched
+    // again by slug, which returned nothing when two clinics shared a slug,
+    // so the prices never moved and the pending copy was still marked
+    // approved — the clinic's prices were left where nothing shows them.
+    const { data: newVet, error } = await supabase
+      .from("vets")
+      .insert({
+        name: form.name,
+        slug,
+        address: form.address,
+        city: form.city,
+        state: form.state || null,
+        zip_code: form.zip_code,
+        phone: form.phone,
+        // ── cleanWebsiteUrl strips tracking params automatically ──
+        website: cleanWebsiteUrl(form.website),
+        hours: form.hours,
+        // ── neighborhood: auto-lookup first, then manual entry, then null ──
+        neighborhood: form.neighborhood || autoNeighborhood || null,
+        latitude: geo.latitude ?? null,
+        longitude: geo.longitude ?? null,
+        vet_type: normalizeVetTypes(form.vet_type),
+        accepting_new_patients: form.accepting_new_patients ?? null,
+        // Null means nobody asked, and it has to survive approval. This used to
+        // be `?? false`, which recorded every unasked clinic as refusing
+        // CareCredit and published that as a red "not accepted" pill.
+        carecredit: form.carecredit ?? null,
+        // Carried through approval alongside CareCredit. Without these,
+        // plans recorded on a pending clinic were captured and then
+        // dropped the moment it was approved.
+        payment_plans: form.payment_plans || [],
+        payment_plans_declined: form.payment_plans_declined || [],
+        status: "inactive",
+        internal_notes: form.notes || form.internal_notes || null,
+        // Carried through approval. The sync can put a pricing note on a pending
+        // vet from column AM, and without this it was captured and then dropped
+        // the moment Susan approved them.
+        pricing_note: form.pricing_note || null,
+      })
+      .select("id")
+      .single();
+    if (error || !newVet) {
+      alert("Error approving: " + (error?.message || "no record returned"));
       return;
     }
 
-    // ── Get the new vet's integer ID ──
-    const { data: newVet } = await supabase
-      .from("vets")
-      .select("id")
-      .eq("slug", slug)
-      .single();
-
     // ── Migrate prices from pending_vet_id to vet_id ──
-    if (newVet) {
-      await supabase
-        .from("vet_prices")
-        .update({ vet_id: newVet.id, pending_vet_id: null })
-        .eq("pending_vet_id", vet.id);
+    const { error: priceErr } = await supabase
+      .from("vet_prices")
+      .update({ vet_id: newVet.id, pending_vet_id: null })
+      .eq("pending_vet_id", vet.id);
+    if (priceErr) {
+      // Left pending, so it stays visible here with its prices.
+      alert(
+        `"${form.name}" was added to Vets as Inactive, but its prices didn't move (${priceErr.message}). It's still in Pending: use Merge into… to move them.`,
+      );
+      fetchVets();
+      return;
     }
 
     await supabase
@@ -5389,6 +5716,243 @@ export default function AdminPage() {
     setPendingVets((prev) => prev.filter((v) => v.id !== id));
     fetchStats();
   }
+
+  // ── Bulk approve ──────────────────────────────────────────────────
+  // Approves many pending clinics at once, doing for each exactly what the
+  // single Approve button does — duplicate check, neighbourhood lookup, a new
+  // Vets record, prices moved across, pending record marked approved — with
+  // three differences, all on the side of caution:
+  //   • It never activates. Every clinic lands in Vets as Inactive, so the
+  //     "Verify each field before activating" checklist stays the only way
+  //     onto the website.
+  //   • It never asks. Where the single button would open the duplicate
+  //     dialog, this skips the clinic and lists it, to be approved by hand.
+  //   • Slugs are made unique. Same-name clinics in different cities
+  //     (Kensington, Grand Animal Hospital…) would otherwise share a slug.
+  //
+  // A clinic counts as a duplicate only when two of name, phone and city
+  // match: "Kensington Veterinary Hospital" in San Diego is not the one in
+  // Berkeley, and Modern Animal Long Beach shares only a booking line with
+  // Modern Animal Berkeley.
+  async function bulkApprovePendingVets(list) {
+    bulkStopRef.current = false;
+    const out = { approved: 0, skipped: [], failed: [] };
+    let done = 0;
+    const total = list.length;
+    setBulkApprove({ phase: "running", total, done: 0, ...out });
+
+    const last10 = (s) =>
+      String(s || "")
+        .replace(/\D/g, "")
+        .slice(-10);
+    const cityKey = (s) =>
+      String(s || "")
+        .toLowerCase()
+        .replace(/[^a-z]/g, "");
+    const slugify = (s) =>
+      String(s || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+
+    // Every slug already taken, so two clinics never share a page address.
+    const taken = new Set();
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase
+        .from("vets")
+        .select("slug")
+        .range(from, from + 999);
+      if (error) {
+        setBulkApprove({
+          phase: "done",
+          total,
+          done: 0,
+          ...out,
+          error: `Couldn't read existing clinics: ${error.message}`,
+        });
+        return;
+      }
+      (data || []).forEach((r) => r.slug && taken.add(r.slug));
+      if (!data || data.length < 1000) break;
+    }
+    function uniqueSlug(vet) {
+      const base = slugify(vet.slug || vet.name) || "clinic";
+      if (!taken.has(base)) return base;
+      const withCity = vet.city ? `${base}-${slugify(vet.city)}` : base;
+      let slug = withCity;
+      for (let n = 2; taken.has(slug); n++) slug = `${withCity}-${n}`;
+      return slug;
+    }
+
+    const approvedIds = new Set();
+    const where = (v) => (v.city ? ` (${v.city})` : "");
+
+    async function approveOne(vet) {
+      const { matches = [] } = await adminCleanupPost({
+        action: "find_duplicates",
+        name: vet.name || "",
+        phone: vet.phone || "",
+        excludeKind: "pending",
+        excludeId: vet.id,
+      });
+      const phone = last10(vet.phone);
+      const city = cityKey(vet.city);
+      const nameKey = (s) =>
+        String(s || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+      // Two of name / phone / city must agree. One alone isn't enough:
+      // chains share a booking line, and towns reuse clinic names.
+      const dup = matches.find((m) => {
+        const samePhone = phone.length === 10 && last10(m.phone) === phone;
+        const sameName = nameKey(m.name) === nameKey(vet.name);
+        const sameCity = !!city && cityKey(m.city) === city;
+        return (samePhone && (sameName || sameCity)) || (sameName && sameCity);
+      });
+      if (dup) {
+        const samePhone = phone.length === 10 && last10(dup.phone) === phone;
+        out.skipped.push(
+          `${vet.name}${where(vet)} — looks like ${dup.name}${where(dup)}, ${
+            dup.kind === "vet" ? "already in Vets" : "another pending clinic"
+          } (same ${samePhone ? "phone" : "name and city"})`,
+        );
+        return;
+      }
+
+      // Reserved before any await, so parallel workers can't take it twice.
+      const slug = uniqueSlug(vet);
+      taken.add(slug);
+
+      const geo = await lookupAddress(vet.address, vet.city, vet.zip_code);
+      const notes = [vet.internal_notes, vet.notes]
+        .map((n) => (n || "").trim())
+        .filter((n, i, a) => n && a.indexOf(n) === i)
+        .join("\n\n");
+
+      const { data: newVet, error } = await supabase
+        .from("vets")
+        .insert({
+          name: vet.name,
+          slug,
+          address: vet.address,
+          city: vet.city,
+          state: vet.state || null,
+          zip_code: vet.zip_code,
+          phone: vet.phone,
+          website: cleanWebsiteUrl(vet.website),
+          hours: vet.hours,
+          neighborhood: geo.neighborhood || vet.neighborhood || null,
+          latitude: geo.latitude ?? null,
+          longitude: geo.longitude ?? null,
+          vet_type: normalizeVetTypes(vet.vet_type),
+          ownership: vet.ownership || null,
+          accepting_new_patients: vet.accepting_new_patients ?? null,
+          carecredit: vet.carecredit ?? null,
+          payment_plans: vet.payment_plans || [],
+          payment_plans_declined: vet.payment_plans_declined || [],
+          status: "inactive",
+          internal_notes: notes || null,
+          pricing_note: vet.pricing_note || null,
+        })
+        .select("id")
+        .single();
+      if (error || !newVet) {
+        throw new Error(error?.message || "the new record wasn't returned");
+      }
+
+      const { error: priceErr } = await supabase
+        .from("vet_prices")
+        .update({ vet_id: newVet.id, pending_vet_id: null })
+        .eq("pending_vet_id", vet.id);
+      if (priceErr) {
+        // Left pending on purpose: the next run sees the new Vets record as a
+        // duplicate and lists it, rather than losing track of the prices.
+        throw new Error(
+          `added to Vets, but its prices didn't move (${priceErr.message}). Merge it by hand.`,
+        );
+      }
+
+      const { error: pvErr } = await supabase
+        .from("pending_vets")
+        .update({ status: "approved" })
+        .eq("id", vet.id);
+      if (pvErr) {
+        throw new Error(
+          `added to Vets with its prices, but still shows as pending (${pvErr.message}). Reject the pending copy.`,
+        );
+      }
+      approvedIds.add(vet.id);
+      out.approved++;
+    }
+
+    // A few at a time: fast enough for a thousand clinics, gentle enough on
+    // the geocoder and the database.
+    let next = 0;
+    async function worker() {
+      while (!bulkStopRef.current && next < list.length) {
+        const vet = list[next++];
+        try {
+          await approveOne(vet);
+        } catch (e) {
+          out.failed.push(`${vet.name}${where(vet)} — ${e.message}`);
+        }
+        done++;
+        setBulkApprove({
+          phase: "running",
+          total,
+          done,
+          approved: out.approved,
+          skipped: [...out.skipped],
+          failed: [...out.failed],
+        });
+      }
+    }
+    await Promise.all([worker(), worker(), worker(), worker()]);
+
+    setPendingVets((prev) => prev.filter((v) => !approvedIds.has(v.id)));
+    setBulkApprove({
+      phase: "done",
+      total,
+      done,
+      stopped: bulkStopRef.current && done < total,
+      approved: out.approved,
+      skipped: out.skipped,
+      failed: out.failed,
+    });
+    fetchStats();
+    fetchVets();
+  }
+
+  // Closing the tab mid-run stops it part-way. Nothing is half-done for any
+  // one clinic that matters (see approveOne), but say so before leaving.
+  useEffect(() => {
+    if (bulkApprove.phase !== "running") return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [bulkApprove.phase]);
+
+  useEffect(() => {
+    if (tab === "Vets") loadVetNeedsLook();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  // Verify queue shortcut: Ctrl+Enter (Cmd+Enter on a Mac) = Activate & next,
+  // only once every checklist box is ticked — the same rule as the button.
+  useEffect(() => {
+    if (!vetQueue || !editingVet) return;
+    const onKey = (e) => {
+      if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+      if (vetSaving || !Object.values(vetVerifyChecks).every(Boolean)) return;
+      e.preventDefault();
+      activateQueueVet();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   // ── Vet actions ───────────────────────────────────────────────────
   function startEditVet(vet, overrides = {}) {
@@ -5486,6 +6050,303 @@ export default function AdminPage() {
       alert("Save failed: " + error.message);
     }
     setVetSaving(false);
+    return !error;
+  }
+
+  // ── Verify queue ──────────────────────────────────────────────────
+  // Inactive clinics one at a time, in the normal vet form with the normal
+  // verify checklist. Activating saves and opens the next one; nothing about
+  // the checklist is relaxed. The list of clinics is fixed when the queue
+  // starts, so it doesn't shift under you as clinics are activated.
+  function vetQueueAreas() {
+    const counts = new Map();
+    for (const v of vets) {
+      if (v.status !== "inactive") continue;
+      const c = (v.city || "").trim() || "No city";
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    return [...counts.entries()].sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    );
+  }
+
+  async function loadVetQueueInfo(id) {
+    setVetQueueInfo(null);
+    const { data } = await supabase
+      .from("vet_prices")
+      .select("source, created_at")
+      .eq("vet_id", id);
+    const rows = data || [];
+    const sheet = rows.filter((r) => r.source === "sheet");
+    const last =
+      sheet
+        .map((r) => r.created_at)
+        .sort()
+        .pop() || null;
+    setVetQueueInfo({
+      vetId: id,
+      sheet: sheet.length,
+      other: rows.length - sheet.length,
+      last,
+    });
+  }
+
+  function openQueueVet(id) {
+    const v = vets.find((x) => x.id === id);
+    if (!v) return;
+    queueVetIdRef.current = id;
+    startEditVet(v, {
+      status: "active",
+      last_verified: todayISO(),
+    });
+    loadVetQueueInfo(id);
+    setVetFind(null);
+    loadQueueFindings(v);
+  }
+
+  // Applies the findings to the form when they load: empty fields are filled
+  // in (and marked, but not ticked), fields that already agree are ticked,
+  // and anything that disagrees is left for the person. If the queue has
+  // moved to another clinic meanwhile, nothing is applied.
+  function applyFindings(vet, result) {
+    if (queueVetIdRef.current !== vet.id) return;
+    const rows = findingRows(vet, result.found);
+    const filled = rows.filter((r) => r.state === "fill").map((r) => r.key);
+    const fillPatch = Object.assign(
+      {},
+      ...rows.filter((r) => r.state === "fill").map((r) => r.apply),
+    );
+    if (Object.keys(fillPatch).length > 0) {
+      setVetForm((f) => (f.id === vet.id ? { ...f, ...fillPatch } : f));
+    }
+    const matches = rows.filter((r) => r.state === "match").map((r) => r.key);
+    if (matches.length > 0) {
+      setVetVerifyChecks((c) => ({
+        ...c,
+        ...Object.fromEntries(matches.map((k) => [k, true])),
+      }));
+    }
+    setVetFind({
+      vetId: vet.id,
+      loading: false,
+      found: result.found,
+      sources: result.sources,
+      checkedAt: result.checkedAt,
+      filled,
+    });
+  }
+
+  // Reads the stored research for a clinic. No outside service is called and
+  // nothing costs anything; a clinic that hasn't been researched yet just says
+  // so. Findings are kept per clinic for the session, so Previous doesn't
+  // re-read them unless Refresh is pressed.
+  async function loadQueueFindings(vet, force = false) {
+    const cached = vetFindCache.current.get(vet.id);
+    if (cached && !force) {
+      if (cached.missing) setVetFind({ vetId: vet.id, missing: true });
+      else applyFindings(vet, cached);
+      return;
+    }
+    setVetFind({ vetId: vet.id, loading: true });
+    const { data, error } = await supabase
+      .from("vet_verify_findings")
+      .select("found, sources, checked_at")
+      .eq("vet_id", vet.id)
+      .maybeSingle();
+    if (queueVetIdRef.current !== vet.id) return;
+    if (error) {
+      setVetFind({ vetId: vet.id, error: error.message });
+      return;
+    }
+    if (!data?.found) {
+      vetFindCache.current.set(vet.id, { missing: true });
+      setVetFind({ vetId: vet.id, missing: true });
+      return;
+    }
+    const result = {
+      found: data.found,
+      sources: data.sources || [],
+      checkedAt: data.checked_at,
+    };
+    vetFindCache.current.set(vet.id, result);
+    applyFindings(vet, result);
+  }
+
+  // "Use this": take the found value and tick the box — choosing it is the
+  // person's check.
+  function takeFoundValue(r) {
+    setVetForm((f) => ({ ...f, ...r.apply }));
+    setVetVerifyChecks((c) => ({ ...c, [r.key]: true }));
+  }
+
+  // The automatic research run activates the clinics it can fully confirm and
+  // leaves the rest inactive with reasons. Those are the ones worth a look.
+  async function loadVetNeedsLook() {
+    const map = new Map();
+    for (let from = 0; ; from += 1000) {
+      const { data } = await supabase
+        .from("vet_verify_findings")
+        .select("vet_id, reasons, decision")
+        .in("decision", ["applied_needs_look", "needs_look", "closed"])
+        .range(from, from + 999);
+      (data || []).forEach((r) => map.set(r.vet_id, r.reasons || []));
+      if (!data || data.length < 1000) break;
+    }
+    setVetNeedsLook(map);
+    return map;
+  }
+
+  // Clinics with an address but no neighborhood or no map pin. The bulk
+  // approve and the automatic research didn't run the address lookup, so the
+  // clinics they brought in are missing both.
+// A neighborhood that is just the clinic's city name is a placeholder Fill may improve.
+  function cityNamedHood(v) {
+    const n = (v.neighborhood || "").trim().toLowerCase();
+    return !!n && n === (v.city || "").trim().toLowerCase();
+  }
+  function geoFillTargets() {
+    return vets.filter(
+      (v) =>
+        (v.address || "").trim() &&
+        (!(v.neighborhood || "").trim() || cityNamedHood(v) ||
+          v.latitude === null ||
+          v.latitude === undefined),
+    );
+  }
+
+  async function fillMissingGeo() {
+    const targets = geoFillTargets();
+    geoStopRef.current = false;
+    const st = {
+      phase: "running",
+      total: targets.length,
+      done: 0,
+      hoods: 0,
+      pins: 0,
+      notFound: [],
+      failed: [],
+    };
+    setGeoFill({ ...st });
+    let i = 0;
+    let emptyRun = 0;
+    async function worker() {
+      while (i < targets.length && !geoStopRef.current) {
+        const v = targets[i++];
+        const geo = await lookupAddress(v.address, v.city, v.zip_code);
+        const upd = {};
+        if ((!(v.neighborhood || "").trim() || cityNamedHood(v)) && geo.neighborhood && geo.neighborhood.trim().toLowerCase() !== (v.city || "").trim().toLowerCase()) {
+          upd.neighborhood = geo.neighborhood;
+        }
+        if (
+          (v.latitude === null || v.latitude === undefined) &&
+          typeof geo.latitude === "number" &&
+          typeof geo.longitude === "number"
+        ) {
+          upd.latitude = geo.latitude;
+          upd.longitude = geo.longitude;
+        }
+        if (Object.keys(upd).length === 0) {
+          st.notFound.push(v.name);
+          if (v.latitude === null || v.latitude === undefined) emptyRun++;
+          // Nothing at all for the first 10 in a row means the lookup itself
+          // isn't working (no Google key, or the Geocoding API is off), not
+          // that 10 addresses were wrong. Stop rather than run through all.
+          if (emptyRun >= 10 && st.hoods === 0 && st.pins === 0) {
+            geoStopRef.current = true;
+            st.lookupDown = true;
+          }
+        } else {
+          emptyRun = 0;
+          const { error } = await supabase
+            .from("vets")
+            .update(upd)
+            .eq("id", v.id);
+          if (error) st.failed.push(`${v.name}: ${error.message}`);
+          else {
+            if (upd.neighborhood) st.hoods++;
+            if (upd.latitude !== undefined) st.pins++;
+          }
+        }
+        st.done++;
+        setGeoFill({ ...st });
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    setGeoFill({ ...st, phase: "done", stopped: geoStopRef.current });
+    fetchVets();
+  }
+
+  async function startVetQueue() {
+    const area = vetQueueArea;
+    const needs = area === "__needs" ? await loadVetNeedsLook() : null;
+    // Clinics that have already been researched go first, so the queue opens
+    // on ones that are quick to confirm.
+    const checked = new Set();
+    for (let from = 0; ; from += 1000) {
+      const { data } = await supabase
+        .from("vet_verify_findings")
+        .select("vet_id")
+        .range(from, from + 999);
+      (data || []).forEach((r) => checked.add(r.vet_id));
+      if (!data || data.length < 1000) break;
+    }
+    const ids = vets
+      .filter(
+        (v) =>
+          (area === "__cityhood" ? cityNamedHood(v) : v.status === "inactive") &&
+          (area === "__cityhood" ? true : needs
+            ? needs.has(v.id)
+            : area === "all" || ((v.city || "").trim() || "No city") === area),
+      )
+      .sort(
+        (a, b) =>
+          Number(checked.has(b.id)) - Number(checked.has(a.id)) ||
+          (a.city || "").localeCompare(b.city || "") ||
+          a.name.localeCompare(b.name),
+      )
+      .map((v) => v.id);
+    if (ids.length === 0) return;
+    closeAllEditors();
+    setVetQueue({ area, ids, pos: 0, done: 0 });
+    openQueueVet(ids[0]);
+  }
+
+  function confirmLeaveQueueVet() {
+    return (
+      !isAnyEditorDirty() ||
+      window.confirm("Discard your changes to this clinic?")
+    );
+  }
+
+  function goToQueueVet(pos) {
+    if (!vetQueue || pos < 0 || pos >= vetQueue.ids.length) return;
+    if (!confirmLeaveQueueVet()) return;
+    setVetQueue((q) => ({ ...q, pos }));
+    openQueueVet(vetQueue.ids[pos]);
+  }
+
+  async function activateQueueVet() {
+    const q = vetQueue;
+    const id = editingVet;
+    if (!q || !id || vetSaving) return;
+    const ok = await saveVet();
+    if (!ok) return;
+    const ids = q.ids.filter((x) => x !== id);
+    const pos = Math.max(0, Math.min(q.pos, ids.length - 1));
+    setVetQueue({ ...q, ids, pos, done: q.done + 1 });
+    if (ids.length > 0) openQueueVet(ids[pos]);
+    else setVetQueueInfo(null);
+    fetchStats();
+  }
+
+  function exitVetQueue() {
+    if (editingVet && !confirmLeaveQueueVet()) return;
+    setVetQueue(null);
+    setVetQueueInfo(null);
+    setVetFind(null);
+    queueVetIdRef.current = null;
+    setEditingVet(null);
+    fetchStats();
   }
 
   async function addVet() {
@@ -6606,7 +7467,7 @@ export default function AdminPage() {
         /* Hours picker */
         .adm-hours { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--color-border-strong); border-radius: 10px; padding: 20px; background: var(--color-white); }
         .adm-hours-row { display: flex; align-items: flex-start; gap: 12px; }
-        .adm-hours-day { display: inline-flex; align-items: center; gap: 8px; width: 128px; flex-shrink: 0; padding: 9px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; background: var(--color-white); font-size: 14px; font-weight: 700; color: var(--color-navy-dark); cursor: pointer; font-family: 'Urbanist', sans-serif; }
+        .adm-hours-day { display: inline-flex; align-items: center; gap: 8px; width: 128px; height: 44px; flex-shrink: 0; padding: 9px 12px; border: 1px solid var(--color-border-strong); border-radius: 12px; background: var(--color-white); font-size: 14px; font-weight: 700; color: var(--color-navy-dark); cursor: pointer; font-family: 'Urbanist', sans-serif; }
         .adm-hours-day.open { border-color: var(--color-navy-dark); }
         .adm-hours-day .adm-perm-box { width: 18px; height: 18px; }
         .adm-hours-day.open .adm-perm-box { background: var(--color-navy-dark); border-color: var(--color-navy-dark); }
@@ -6898,6 +7759,93 @@ export default function AdminPage() {
         .adm-sync-stat { display: flex; flex-direction: column; gap: 3px; align-items: center; text-align: center; padding: 16px 12px; background: var(--color-white); border: 1px solid var(--color-border); border-radius: 10px; }
         .adm-sync-stat-n { font-size: 22px; font-weight: 800; color: var(--color-navy-dark); }
         .adm-sync-stat-l { font-size: 14px; font-weight: 600; color: var(--color-slate); }
+        /* Bulk approve (Pending Vets). Reuses the sync panel and result card;
+           only the progress bar and the result header are its own. Three
+           stats, so three columns at every width (two classes outrank the
+           single-class column counts in the breakpoints below). */
+        .adm-sync-stats.adm-bulk-stats { grid-template-columns: repeat(3, 1fr); }
+        .adm-bulk-progress { margin-top: 16px; }
+        .adm-bulk-bar { height: 8px; border-radius: 999px; background: var(--color-border); overflow: hidden; }
+        .adm-bulk-bar > span { display: block; height: 100%; background: var(--color-terracotta-700); border-radius: 999px; transition: width 0.3s ease-in-out; }
+        .adm-bulk-status { margin: 10px 0 4px; font-size: 15px; font-weight: 700; color: var(--color-navy-dark); }
+        .adm-bulk-result-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+        .adm-bulk-result-head .adm-sync-result-title { margin: 0; }
+        .adm-bulk-next { margin: 14px 0 0; }
+        @media (max-width: 620px) {
+          .adm-bulk-result-head { flex-direction: column; align-items: stretch; }
+          .adm-bulk-result-head .adm-b { width: 100%; }
+          .adm-sync-stats.adm-bulk-stats { gap: 8px; }
+          .adm-bulk-stats .adm-sync-stat { padding: 12px 6px; }
+        }
+        @media (prefers-reduced-motion: reduce) { .adm-bulk-bar > span { transition: none; } }
+        /* Verify queue (Vets). Built from the sync panel, user card, pager
+           buttons, status pills and the vet form; only the layout is new. */
+        .adm-vq-start-row { display: flex; align-items: flex-end; gap: 12px; }
+        .adm-vq-area { flex: 0 1 320px; min-width: 0; }
+        .adm-vq-start-row .adm-b { height: 44px; }
+        .adm-vq-nav .adm-pager-info { white-space: nowrap; }
+        .adm-vq-head { display: flex; flex-direction: column; gap: 14px; }
+        .adm-vq-head-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .adm-vq-head-text { min-width: 0; }
+        .adm-vq-count { margin: 0; font-size: 15px; font-weight: 600; color: var(--color-slate); }
+        .adm-vq-card { margin-bottom: 16px; }
+        .adm-vq-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--color-border); }
+        .adm-vq-id { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+        .adm-vq-id .adm-user-name { margin: 0; overflow-wrap: anywhere; }
+        .adm-vq-loc { margin: 0; font-size: 15px; font-weight: 500; color: var(--color-slate); overflow-wrap: anywhere; }
+        .adm-vq-source { margin: 0; font-size: 14px; font-weight: 600; color: var(--color-muted); }
+        .adm-vq-lookups { display: flex; flex-wrap: wrap; gap: 8px; }
+        .adm-vq-lookups .adm-b { text-decoration: none; }
+        .adm-vq-hints { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .adm-vq-hints-l { font-size: 14px; font-weight: 700; color: var(--color-navy-dark); }
+        .adm-vq-chain { flex-basis: 100%; font-size: 14px; font-weight: 500; color: var(--color-slate); line-height: 1.5; }
+        .adm-vq-chain strong { color: var(--color-navy-dark); font-weight: 700; }
+        .adm-vq-chain-btn { border: none; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--color-terracotta-700); cursor: pointer; }
+        @media (hover: hover) { .adm-vq-chain-btn:hover { text-decoration: underline; } }
+        .adm-vq-tip { margin: 0; font-size: 14px; font-weight: 500; color: var(--color-muted); text-align: right; }
+        .adm-vq-reasons { border: 1px solid var(--color-gold); background: var(--color-caution-light); border-radius: 10px; padding: 12px 16px; }
+        .adm-vq-reasons .adm-vq-gem-title { color: var(--color-warning-text); }
+        .adm-vq-reasons ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+        .adm-vq-reasons li { font-size: 14px; font-weight: 600; color: var(--color-navy-dark); line-height: 1.5; }
+        .adm-vq-gem-status { margin: 0; font-size: 15px; font-weight: 600; color: var(--color-slate); }
+        .adm-vq-gem-error { margin: 0; padding: 12px 14px; }
+        .adm-vq-gem { display: flex; flex-direction: column; border: 1px solid var(--color-border); border-radius: 10px; background: var(--color-white); padding: 14px 16px; }
+        .adm-vq-gem-title { margin: 0 0 6px; font-size: 13px; font-weight: 800; color: var(--color-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+        .adm-vq-gem-closed { margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: var(--color-error-light); color: var(--color-error-text); font-size: 14px; font-weight: 700; }
+        .adm-vq-gem-row { display: grid; grid-template-columns: 200px 1fr auto; gap: 6px 14px; align-items: start; padding: 10px 0; border-top: 1px solid var(--color-border); }
+        .adm-vq-gem-title + .adm-vq-gem-row, .adm-vq-gem-closed + .adm-vq-gem-title + .adm-vq-gem-row { border-top: none; }
+        .adm-vq-gem-head { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+        .adm-vq-gem-label { font-size: 14px; font-weight: 700; color: var(--color-navy-dark); }
+        .adm-vq-gem-body { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+        .adm-vq-gem-val { margin: 0; font-size: 14px; font-weight: 500; color: var(--color-slate); line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+        .adm-vq-gem-val span { display: block; margin: 0 0 2px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-muted); }
+        .adm-vq-gem-val + .adm-vq-gem-val { margin-top: 6px; }
+        .adm-vq-gem-actions .adm-vet-check-link { padding-left: 0; }
+        .adm-vq-gem-val.new { color: var(--color-navy-dark); font-weight: 600; }
+        .adm-vq-gem-val.new span { color: var(--color-terracotta-700); }
+        .adm-vq-gem-val.muted { color: var(--color-muted); }
+        .adm-vq-gem-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: 14px; }
+        .adm-vq-pill-none { background: var(--color-cream); color: var(--color-muted); }
+        .adm-vq-gem-note, .adm-vq-gem-sources, .adm-vq-gem-foot { margin: 10px 0 0; font-size: 13px; font-weight: 500; color: var(--color-muted); line-height: 1.5; overflow-wrap: anywhere; }
+        .adm-vq-gem-sources a { color: var(--color-terracotta-700); font-weight: 600; text-decoration: none; }
+        @media (hover: hover) { .adm-vq-gem-sources a:hover { text-decoration: underline; } }
+        @media (max-width: 760px) {
+          .adm-vq-gem-row { grid-template-columns: 1fr; }
+          .adm-vq-gem-head { flex-direction: row; align-items: center; justify-content: space-between; }
+          .adm-vq-gem-actions { flex-direction: row; align-items: center; gap: 16px; }
+        }
+        @media (max-width: 620px) {
+          .adm-vq-start-row { flex-direction: column; align-items: stretch; }
+          .adm-vq-area { flex: none; }
+          .adm-vq-start-row .adm-b { width: 100%; }
+          .adm-vq-head-top { flex-direction: column; align-items: stretch; }
+          .adm-vq-head-top .adm-b { width: 100%; }
+          .adm-vq-nav .adm-pager-btn { padding: 0 12px; }
+          .adm-vq-nav .adm-pager-info { min-width: 0; }
+          .adm-vq-lookups { flex-direction: column; }
+          .adm-vq-lookups .adm-b { width: 100%; }
+          .adm-vq-tip { text-align: left; }
+        }
         /* Was a native <details>, which puts its triangle on the left and
            can't animate its height. Same button + grid-template-rows pattern
            as the sheet-format guide above, so every disclosure in this tab
@@ -8333,12 +9281,207 @@ export default function AdminPage() {
                     return matchesSearch && matchesFilter;
                   });
 
+                  // ── Bulk approve panel ──
+                  // Acts on exactly the clinics the filter and search show,
+                  // so "Has prices" + a city search approves just that city.
+                  const ba = bulkApprove;
+                  const running = ba.phase === "running";
+                  const n = shown.length;
+                  const pct = ba.total
+                    ? Math.round((ba.done / ba.total) * 100)
+                    : 0;
+                  const bulkPanel =
+                    pendingVets.length > 0 || ba.phase !== "idle" ? (
+                      <>
+                        <div className="adm-sync adm-bulk">
+                          <div className="adm-sync-top">
+                            <div className="adm-sync-intro">
+                              <p className="adm-sync-title">Approve in bulk</p>
+                              <p className="adm-sync-desc">
+                                Approves the clinics shown below. Each one moves
+                                to <strong>Vets</strong> as{" "}
+                                <strong>Inactive</strong>, with its prices.
+                                Nothing goes on the website: each clinic still
+                                needs the verify checklist before you activate
+                                it. Clinics that look like a duplicate are
+                                skipped and listed.
+                              </p>
+                            </div>
+                            <div className="adm-sync-actions">
+                              {running ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="adm-b adm-b-outline"
+                                    onClick={() => {
+                                      bulkStopRef.current = true;
+                                    }}
+                                  >
+                                    Stop
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="adm-b adm-b-primary"
+                                    disabled
+                                  >
+                                    Approving…
+                                  </button>
+                                </>
+                              ) : ba.phase === "confirm" ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="adm-b adm-b-outline"
+                                    onClick={() =>
+                                      setBulkApprove({ phase: "idle" })
+                                    }
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="adm-b adm-b-primary"
+                                    disabled={n === 0}
+                                    onClick={() =>
+                                      bulkApprovePendingVets(shown)
+                                    }
+                                  >
+                                    {`Yes — approve ${n.toLocaleString()} clinic${n === 1 ? "" : "s"}`}
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="adm-b adm-b-primary"
+                                  disabled={n === 0 || pendingVetsLoading}
+                                  onClick={() =>
+                                    setBulkApprove({ phase: "confirm" })
+                                  }
+                                >
+                                  {`Approve ${n.toLocaleString()} shown`}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {running && (
+                            <div className="adm-bulk-progress">
+                              <div
+                                className="adm-bulk-bar"
+                                role="progressbar"
+                                aria-label="Bulk approve progress"
+                                aria-valuemin={0}
+                                aria-valuemax={ba.total}
+                                aria-valuenow={ba.done}
+                              >
+                                <span style={{ width: `${pct}%` }} />
+                              </div>
+                              <p className="adm-bulk-status" aria-live="polite">
+                                {ba.done.toLocaleString()} of{" "}
+                                {ba.total.toLocaleString()} checked ·{" "}
+                                {ba.approved.toLocaleString()} approved ·{" "}
+                                {ba.skipped.length.toLocaleString()} skipped
+                                {ba.failed.length > 0 &&
+                                  ` · ${ba.failed.length.toLocaleString()} failed`}
+                              </p>
+                              <p className="adm-sync-guide-note">
+                                Keep this tab open until it finishes.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {ba.phase === "done" && (
+                          <div
+                            className={`adm-sync-result${ba.error ? " error" : ""}`}
+                          >
+                            <div className="adm-bulk-result-head">
+                              <p className="adm-sync-result-title">
+                                {ba.error
+                                  ? "Bulk approve didn't start"
+                                  : ba.stopped
+                                    ? `Stopped — ${ba.done.toLocaleString()} of ${ba.total.toLocaleString()} checked`
+                                    : "Bulk approve complete"}
+                              </p>
+                              <button
+                                type="button"
+                                className="adm-b adm-b-outline"
+                                onClick={() =>
+                                  setBulkApprove({ phase: "idle" })
+                                }
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                            {ba.error ? (
+                              <p className="adm-sync-result-msg">{ba.error}</p>
+                            ) : (
+                              <>
+                                <div className="adm-sync-stats adm-bulk-stats">
+                                  {[
+                                    ["Approved", ba.approved],
+                                    ["Skipped", ba.skipped.length],
+                                    ["Failed", ba.failed.length],
+                                  ].map(([label, val]) => (
+                                    <div key={label} className="adm-sync-stat">
+                                      <span className="adm-sync-stat-n">
+                                        {(val ?? 0).toLocaleString()}
+                                      </span>
+                                      <span className="adm-sync-stat-l">
+                                        {label}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                                {ba.approved > 0 && (
+                                  <p className="adm-sync-guide-note adm-bulk-next">
+                                    The approved clinics are in{" "}
+                                    <strong>Vets</strong> as Inactive. To put
+                                    one on the website, open it there, tick the
+                                    verify checklist and set it to Active.
+                                  </p>
+                                )}
+                                {ba.skipped.length > 0 && (
+                                  <SyncDetail
+                                    tone="warn"
+                                    label={`${ba.skipped.length.toLocaleString()} skipped — possible duplicates, approve or merge by hand`}
+                                  >
+                                    <ul>
+                                      {ba.skipped.map((s, i) => (
+                                        <li key={i}>{s}</li>
+                                      ))}
+                                    </ul>
+                                  </SyncDetail>
+                                )}
+                                {ba.failed.length > 0 && (
+                                  <SyncDetail
+                                    tone="error"
+                                    defaultOpen
+                                    label={`${ba.failed.length.toLocaleString()} failed`}
+                                  >
+                                    <ul>
+                                      {ba.failed.map((s, i) => (
+                                        <li key={i}>{s}</li>
+                                      ))}
+                                    </ul>
+                                  </SyncDetail>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : null;
+
                   if (!pendingVetsLoading && shown.length === 0) {
                     return (
-                      <div className="adm-empty">
-                        <SubInboxIcon />
-                        <p>No pending vets.</p>
-                      </div>
+                      <>
+                        {bulkPanel}
+                        <div className="adm-empty">
+                          <SubInboxIcon />
+                          <p>No pending vets.</p>
+                        </div>
+                      </>
                     );
                   }
 
@@ -8355,6 +9498,7 @@ export default function AdminPage() {
 
                   return (
                     <>
+                      {bulkPanel}
                       <div className="adm-user-list">
                         {paged.map((vet) => {
                           const hasPrices = pendingVetsWithPrices.has(vet.id);
@@ -8568,7 +9712,8 @@ export default function AdminPage() {
                     )}
                   </div>
                 )}
-                {!reportsLoading && reports.length > 0 &&
+                {!reportsLoading &&
+                  reports.length > 0 &&
                   visibleReports.length === 0 && (
                     <p className="adm-conflict-svc">
                       No report matches that search.
@@ -8893,252 +10038,297 @@ export default function AdminPage() {
                   </p>
                 </div>
 
-                <div className="adm-userfilters">
-                  {[
-                    { k: "all", label: "All" },
-                    { k: "active", label: "Active" },
-                    { k: "inactive", label: "Inactive" },
-                  ].map((f) => (
-                    <button
-                      key={f.k}
-                      className={`adm-userfilter${vetStatusFilter === f.k ? " active" : ""}`}
-                      onClick={() => {
-                        setVetStatusFilter(f.k);
-                        setVetPage(1);
-                      }}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="adm-searchbar">
-                  <input
-                    aria-label="Search vets by name or neighborhood"
-                    placeholder="Search by name or neighborhood"
-                    value={vetSearch}
-                    onChange={(e) => {
-                      setVetSearch(e.target.value);
-                      setVetPage(1);
-                    }}
-                  />
-                  {vetSearch && (
-                    <button
-                      type="button"
-                      className="adm-search-clear"
-                      aria-label="Clear search"
-                      onClick={() => setVetSearch("")}
-                    >
-                      <X size={15} strokeWidth={2.6} />
-                    </button>
-                  )}
-                </div>
-
-                {!showAddVet && (
-                  <div className="adm-vet-addrow">
-                    <button
-                      className="adm-addbtn adm-vet-addbtn"
-                      onClick={() => {
-                        closeAllEditors();
-                        setEditingVet(null);
-                        setShowAddVet(true);
-                        snapshotEditor(addVetForm);
-                        setAddVetVerifyChecks({
-                          address: false,
-                          phone: false,
-                          website: false,
-                          hours: false,
-                          neighborhood: false,
-                          ownership: false,
-                        });
-                      }}
-                    >
-                      + Add vet
-                    </button>
-                  </div>
-                )}
-
-                {showAddVet && (
-                  <VetForm
-                    form={addVetForm}
-                    setForm={setAddVetForm}
-                    onSave={addVet}
-                    onCancel={() => setShowAddVet(false)}
-                    saving={vetSaving}
-                    submitLabel="Add vet"
-                    verifyChecks={addVetVerifyChecks}
-                    setVerifyChecks={setAddVetVerifyChecks}
-                  />
-                )}
-
-                {vetsLoading && vets.length === 0 && (
-                  <p style={{ color: "var(--color-muted)", fontSize: "14px" }}>
-                    Loading…
-                  </p>
-                )}
-
+                {/* ── Fill neighborhoods & map pins ── */}
                 {(() => {
-                  if (!vetsLoading && filteredVets.length === 0) {
+                  const gf = geoFill;
+                  const running = gf.phase === "running";
+                  const n = geoFillTargets().length;
+                  if (n === 0 && gf.phase === "idle") return null;
+                  const pct = gf.total
+                    ? Math.round((gf.done / gf.total) * 100)
+                    : 0;
+                  return (
+                    <div className="adm-sync adm-bulk">
+                      <div className="adm-sync-top">
+                        <div className="adm-sync-intro">
+                          <p className="adm-sync-title">
+                            Fill neighborhoods &amp; map pins
+                          </p>
+                          <p className="adm-sync-desc">
+                            <strong>{n.toLocaleString()}</strong> clinic
+                            {n === 1 ? " is" : "s are"} missing a neighborhood
+                            or a map pin. Looks up each address once and fills
+                            only what is empty. Nothing already entered is
+                            changed.
+                          </p>
+                        </div>
+                        <div className="adm-sync-actions">
+                          {running ? (
+                            <>
+                              <button
+                                type="button"
+                                className="adm-b adm-b-outline"
+                                onClick={() => {
+                                  geoStopRef.current = true;
+                                }}
+                              >
+                                Stop
+                              </button>
+                              <button
+                                type="button"
+                                className="adm-b adm-b-primary"
+                                disabled
+                              >
+                                Filling…
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="adm-b adm-b-primary"
+                              disabled={n === 0 || vetsLoading}
+                              onClick={fillMissingGeo}
+                            >
+                              {`Fill ${n.toLocaleString()}`}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {gf.phase !== "idle" && (
+                        <div className="adm-bulk-progress">
+                          {running && (
+                            <div
+                              className="adm-bulk-bar"
+                              role="progressbar"
+                              aria-label="Fill progress"
+                              aria-valuemin={0}
+                              aria-valuemax={gf.total}
+                              aria-valuenow={gf.done}
+                            >
+                              <span style={{ width: `${pct}%` }} />
+                            </div>
+                          )}
+                          <p className="adm-bulk-status" aria-live="polite">
+                            {gf.done.toLocaleString()} of{" "}
+                            {gf.total.toLocaleString()} looked up ·{" "}
+                            {gf.hoods.toLocaleString()} neighborhoods ·{" "}
+                            {gf.pins.toLocaleString()} map pins
+                            {gf.notFound.length > 0 &&
+                              ` · ${gf.notFound.length.toLocaleString()} not found`}
+                            {gf.failed.length > 0 &&
+                              ` · ${gf.failed.length.toLocaleString()} failed`}
+                          </p>
+                          {running && (
+                            <p className="adm-sync-guide-note">
+                              Keep this tab open until it finishes.
+                            </p>
+                          )}
+                          {gf.lookupDown && (
+                            <p className="adm-sync-guide-note">
+                              The address lookup returned nothing for the first
+                              10 clinics, so it stopped. Check that
+                              GOOGLE_PLACES_API_KEY is set in .env.local and the
+                              Geocoding API is turned on for that key.
+                            </p>
+                          )}
+                          {gf.failed.length > 0 && (
+                            <p className="adm-sync-guide-note">
+                              {gf.failed.slice(0, 5).join(" · ")}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* ── Verify queue ── */}
+                {(() => {
+                  const inactiveCount = vets.filter(
+                    (v) => v.status === "inactive",
+                  ).length;
+                  if (!vetQueue) {
+                    if (inactiveCount === 0) return null;
+                    const areas = vetQueueAreas();
+                    const areaCount =
+                      vetQueueArea === "all"
+                        ? inactiveCount
+                        : vetQueueArea === "__cityhood"   ? vets.filter((v) => cityNamedHood(v)).length : vetQueueArea === "__needs"
+                          ? vets.filter(
+                              (v) =>
+                                v.status === "inactive" &&
+                                vetNeedsLook.has(v.id),
+                            ).length
+                          : areas.find(([c]) => c === vetQueueArea)?.[1] || 0;
                     return (
-                      <div className="adm-empty">
-                        <SubInboxIcon />
-                        <p className="no-vets">No vets found.</p>
+                      <div className="adm-sync adm-vq-start">
+                        <div className="adm-sync-top">
+                          <div className="adm-sync-intro">
+                            <p className="adm-sync-title">Verify queue</p>
+                            <p className="adm-sync-desc">
+                              Go through the{" "}
+                              <strong>
+                                {inactiveCount.toLocaleString()} inactive
+                              </strong>{" "}
+                              clinics one at a time. Look each one up, tick the
+                              checklist, and activate it. The next clinic opens
+                              on its own.
+                            </p>
+                          </div>
+                          <div className="adm-vq-start-row">
+                            <div className="adm-field adm-vq-area">
+                              <label
+                                className="adm-field-label"
+                                htmlFor="adm-vq-area"
+                              >
+                                Area
+                              </label>
+                              <select
+                                id="adm-vq-area"
+                                className="adm-field-input adm-field-select"
+                                value={vetQueueArea}
+                                onChange={(e) =>
+                                  setVetQueueArea(e.target.value)
+                                }
+                              >
+                                <option value="all">
+                                  All areas ({inactiveCount.toLocaleString()})
+                                </option>
+                                {(() => {
+                                  const n = vets.filter(
+                                    (v) =>
+                                      v.status === "inactive" &&
+                                      vetNeedsLook.has(v.id),
+                                  ).length;
+                                  return n > 0 ? (
+                                    <option value="__needs">
+                                      Needs a look ({n.toLocaleString()})
+                                    </option>
+                                  ) : null;
+                                })()}
+                                {(() => {
+                                  const n = vets.filter((v) => cityNamedHood(v)).length;
+                                  return n > 0 ? (
+                                    <option value="__cityhood">
+                                      Neighborhood is just the city ({n.toLocaleString()})
+                                    </option>
+                                  ) : null;
+                                })()}
+                                {areas.map(([c, n]) => (
+                                  <option key={c} value={c}>
+                                    {c} ({n})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <button
+                              type="button"
+                              className="adm-b adm-b-primary"
+                              disabled={areaCount === 0 || vetsLoading}
+                              onClick={startVetQueue}
+                            >
+                              {`Start (${areaCount.toLocaleString()})`}
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     );
                   }
-                  const V_PAGE = 20;
-                  const totalPages = Math.max(
-                    1,
-                    Math.ceil(filteredVets.length / V_PAGE),
+
+                  const total = vetQueue.ids.length + vetQueue.done;
+                  const areaLabel =
+                    vetQueue.area === "all"
+                      ? "All areas"
+                      : vetQueue.area === "__cityhood" ? "Neighborhood is just the city" : vetQueue.area === "__needs"
+                        ? "Needs a look"
+                        : vetQueue.area;
+                  const pct = total
+                    ? Math.round((vetQueue.done / total) * 100)
+                    : 0;
+                  const current =
+                    vetQueue.ids.length > 0
+                      ? vets.find((v) => v.id === vetQueue.ids[vetQueue.pos])
+                      : null;
+
+                  const header = (
+                    <div className="adm-sync adm-vq-head">
+                      <div className="adm-vq-head-top">
+                        <div className="adm-vq-head-text">
+                          <p className="adm-sync-title">
+                            Verify queue · {areaLabel}
+                          </p>
+                          <p className="adm-vq-count" aria-live="polite">
+                            {vetQueue.done.toLocaleString()} done ·{" "}
+                            {vetQueue.ids.length.toLocaleString()} left
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="adm-b adm-b-outline"
+                          onClick={exitVetQueue}
+                        >
+                          Exit queue
+                        </button>
+                      </div>
+                      <div
+                        className="adm-bulk-bar"
+                        role="progressbar"
+                        aria-label="Verify queue progress"
+                        aria-valuemin={0}
+                        aria-valuemax={total}
+                        aria-valuenow={vetQueue.done}
+                      >
+                        <span style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
                   );
-                  const pageSafe = Math.min(vetPage, totalPages);
-                  const paged = filteredVets.slice(
-                    (pageSafe - 1) * V_PAGE,
-                    pageSafe * V_PAGE,
-                  );
+
+                  if (!current) {
+                    return (
+                      <>
+                        {header}
+                        <div className="adm-empty">
+                          <SubCheckIcon />
+                          <p>
+                            {vetQueue.ids.length === 0
+                              ? `All done in ${areaLabel}: ${vetQueue.done.toLocaleString()} clinic${vetQueue.done === 1 ? "" : "s"} saved.`
+                              : "This clinic is no longer in the list."}
+                          </p>
+                        </div>
+                      </>
+                    );
+                  }
+
+                  const hints = queueHints(vetForm);
+                  const chain = corporateChain(vetForm);
+                  const gem = vetFind?.vetId === current.id ? vetFind : null;
+                  const findRows = gem?.found
+                    ? findingRows(vetForm, gem.found)
+                    : [];
+                  const findClosed =
+                    gem?.found?.status === "permanently_closed" ||
+                    gem?.found?.status === "temporarily_closed";
+                  const info =
+                    vetQueueInfo?.vetId === current.id ? vetQueueInfo : null;
+                  const loc = [current.address, current.city, current.zip_code]
+                    .filter(Boolean)
+                    .join(", ");
+                  const allTicked =
+                    Object.values(vetVerifyChecks).every(Boolean);
+
                   return (
                     <>
-                      <div className="adm-user-list">
-                        {paged.map((vet) => {
-                          const editing = editingVet === vet.id;
-                          const declined =
-                            vet.internal_notes === "declined_to_share";
-                          return (
-                            <div
-                              key={vet.id}
-                              data-vet-card={vet.id}
-                              className="adm-user-card"
-                            >
-                              <div className="adm-user-main">
-                                <div className="adm-user-id">
-                                  <span className="adm-user-name">
-                                    {vet.name}
-                                  </span>
-                                  {vet.neighborhood && (
-                                    <span className="adm-user-email">
-                                      {vet.neighborhood}
-                                    </span>
-                                  )}
-                                  {vet.phone && (
-                                    <a
-                                      href={`tel:${vet.phone}`}
-                                      className="adm-vet-phone"
-                                    >
-                                      {formatPhone(vet.phone)}
-                                    </a>
-                                  )}
-                                </div>
-                                <div className="adm-user-badges">
-                                  {declined && (
-                                    <span className="adm-vet-declined">
-                                      Declined
-                                    </span>
-                                  )}
-                                  {vet.status !== "active" &&
-                                    !vet.last_verified && (
-                                      <span className="adm-vet-unverified">
-                                        <svg
-                                          aria-hidden="true"
-                                          width="12"
-                                          height="12"
-                                          viewBox="0 0 24 24"
-                                          fill="none"
-                                          stroke="currentColor"
-                                          strokeWidth="2.4"
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          style={{ marginRight: "4px" }}
-                                        >
-                                          <path d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
-                                        </svg>
-                                        Needs verification
-                                      </span>
-                                    )}
-                                  <span
-                                    className={`adm-ustatus adm-ustatus-${vet.status === "active" ? "active" : "banned"}`}
-                                  >
-                                    {vet.status === "active"
-                                      ? "Active"
-                                      : "Inactive"}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="adm-user-actions adm-pv-actions">
-                                <button
-                                  className="adm-b adm-b-outline"
-                                  onClick={() =>
-                                    editing
-                                      ? setEditingVet(null)
-                                      : startEditVet(vet)
-                                  }
-                                >
-                                  {editing ? "Cancel" : "Edit"}
-                                </button>
-                                {vet.status === "active" ? (
-                                  <button
-                                    className="adm-b adm-b-outline"
-                                    onClick={() => toggleVetStatus(vet)}
-                                  >
-                                    Deactivate
-                                  </button>
-                                ) : (
-                                  <>
-                                    <button
-                                      className="adm-b adm-b-outline"
-                                      onClick={() =>
-                                        setCleanup({
-                                          mode: "delete",
-                                          source: {
-                                            kind: "vet",
-                                            id: String(vet.id),
-                                            name: vet.name,
-                                            phone: vet.phone,
-                                            status: vet.status,
-                                            city: vet.city,
-                                          },
-                                        })
-                                      }
-                                    >
-                                      Delete
-                                    </button>
-                                    <button
-                                      className="adm-b adm-b-primary"
-                                      onClick={() =>
-                                        startEditVet(vet, { status: "active" })
-                                      }
-                                    >
-                                      Activate
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-
-                              {editing && (
-                                <VetForm
-                                  form={vetForm}
-                                  setForm={setVetForm}
-                                  onSave={saveVet}
-                                  onCancel={() => setEditingVet(null)}
-                                  saving={vetSaving}
-                                  submitLabel="Save changes"
-                                  verifyChecks={vetVerifyChecks}
-                                  setVerifyChecks={setVetVerifyChecks}
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {totalPages > 1 && (
-                        <div className="adm-pager">
+                      {header}
+                      <div
+                        className="adm-user-card adm-vq-card"
+                        data-vet-card={current.id}
+                      >
+                        <div className="adm-vq-nav">
                           <button
+                            type="button"
                             className="adm-pager-btn"
-                            disabled={pageSafe <= 1}
-                            onClick={() =>
-                              setVetPage(Math.max(1, pageSafe - 1))
-                            }
+                            disabled={vetQueue.pos <= 0}
+                            onClick={() => goToQueueVet(vetQueue.pos - 1)}
                           >
                             <svg
                               aria-hidden="true"
@@ -9156,16 +10346,16 @@ export default function AdminPage() {
                             Previous
                           </button>
                           <span className="adm-pager-info">
-                            Page {pageSafe} of {totalPages}
+                            {(vetQueue.pos + 1).toLocaleString()} of{" "}
+                            {vetQueue.ids.length.toLocaleString()}
                           </span>
                           <button
+                            type="button"
                             className="adm-pager-btn"
-                            disabled={pageSafe >= totalPages}
-                            onClick={() =>
-                              setVetPage(Math.min(totalPages, pageSafe + 1))
-                            }
+                            disabled={vetQueue.pos >= vetQueue.ids.length - 1}
+                            onClick={() => goToQueueVet(vetQueue.pos + 1)}
                           >
-                            Next
+                            Skip
                             <svg
                               aria-hidden="true"
                               width="16"
@@ -9181,10 +10371,553 @@ export default function AdminPage() {
                             </svg>
                           </button>
                         </div>
-                      )}
+
+                        <div className="adm-vq-id">
+                          <p className="adm-user-name">{current.name}</p>
+                          {loc && <p className="adm-vq-loc">{loc}</p>}
+                          <p className="adm-vq-source">
+                            {!info
+                              ? "Checking prices…"
+                              : info.sheet > 0
+                                ? `Called by the team: ${info.sheet} price${info.sheet === 1 ? "" : "s"} from the call sheet${info.last ? `, last synced ${formatDate(info.last)}` : ""}.`
+                                : info.other > 0
+                                  ? `${info.other} price${info.other === 1 ? "" : "s"}, none from the call sheet.`
+                                  : "No prices yet."}
+                          </p>
+                        </div>
+
+                        {vetNeedsLook.get(current.id)?.length > 0 && (
+                          <div className="adm-vq-reasons">
+                            <p className="adm-vq-gem-title">
+                              Why this needs a look
+                            </p>
+                            <ul>
+                              {vetNeedsLook.get(current.id).map((r, i) => (
+                                <li key={i}>{r}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        <div className="adm-vq-lookups">
+                          <button
+                            type="button"
+                            className="adm-b adm-b-outline"
+                            disabled={!!gem?.loading}
+                            onClick={() => loadQueueFindings(current, true)}
+                          >
+                            {gem?.loading ? "Loading…" : "Refresh findings"}
+                          </button>
+                          {vetForm.website && (
+                            <a
+                              className="adm-b adm-b-outline"
+                              href={
+                                /^https?:\/\//i.test(vetForm.website)
+                                  ? vetForm.website
+                                  : `https://${vetForm.website}`
+                              }
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Open website
+                            </a>
+                          )}
+                        </div>
+
+                        {gem?.loading && (
+                          <p className="adm-vq-gem-status" aria-live="polite">
+                            Loading the research for this clinic…
+                          </p>
+                        )}
+                        {gem?.missing && (
+                          <p className="adm-vq-gem-status">
+                            Not researched yet. Check it yourself with the links
+                            in the checklist, or Skip it for later.
+                          </p>
+                        )}
+                        {gem?.error && (
+                          <div className="adm-sync-result error adm-vq-gem-error">
+                            <p className="adm-sync-result-msg">{gem.error}</p>
+                          </div>
+                        )}
+
+                        {gem?.found && (
+                          <div className="adm-vq-gem">
+                            {findClosed && (
+                              <p className="adm-vq-gem-closed">
+                                {gem.found.status === "permanently_closed"
+                                  ? "The research found this clinic listed as permanently closed. Don't activate it until you've checked."
+                                  : "The research found this clinic listed as temporarily closed."}
+                              </p>
+                            )}
+                            <p className="adm-vq-gem-title">
+                              What the research found
+                              {gem.checkedAt
+                                ? ` · checked ${formatDate(gem.checkedAt)}`
+                                : ""}
+                            </p>
+                            {findRows.map((r) => {
+                              const filled = gem.filled?.includes(r.key);
+                              const state =
+                                filled && r.state === "match"
+                                  ? "fill"
+                                  : r.state;
+                              const pill = {
+                                match: ["Matches", "adm-ustatus-active"],
+                                fill: ["Filled in", "adm-ustatus-new"],
+                                diff: ["Different", "adm-ustatus-suspended"],
+                                none: ["Not found", "adm-vq-pill-none"],
+                              }[state];
+                              return (
+                                <div key={r.key} className="adm-vq-gem-row">
+                                  <div className="adm-vq-gem-head">
+                                    <span className="adm-vq-gem-label">
+                                      {r.label}
+                                    </span>
+                                    <span className={`adm-ustatus ${pill[1]}`}>
+                                      {pill[0]}
+                                    </span>
+                                  </div>
+                                  <div className="adm-vq-gem-body">
+                                    {state === "diff" ? (
+                                      <>
+                                        <p className="adm-vq-gem-val">
+                                          <span>Admin</span>
+                                          {r.current}
+                                        </p>
+                                        <p className="adm-vq-gem-val new">
+                                          <span>Found</span>
+                                          {r.value}
+                                        </p>
+                                      </>
+                                    ) : state !== "none" ? (
+                                      <p className="adm-vq-gem-val">
+                                        {r.value}
+                                      </p>
+                                    ) : (
+                                      <p className="adm-vq-gem-val muted">
+                                        Check this one yourself.
+                                      </p>
+                                    )}
+                                  </div>
+                                  {(state === "diff" || r.source) && (
+                                    <div className="adm-vq-gem-actions">
+                                      {state === "diff" && (
+                                        <button
+                                          type="button"
+                                          className="adm-vq-chain-btn"
+                                          onClick={() => takeFoundValue(r)}
+                                        >
+                                          Use this
+                                        </button>
+                                      )}
+                                      {r.source &&
+                                        /^https?:\/\//.test(r.source) && (
+                                          <a
+                                            className="adm-vet-check-link"
+                                            href={r.source}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                          >
+                                            Source
+                                          </a>
+                                        )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {gem.found.note && (
+                              <p className="adm-vq-gem-note">
+                                {gem.found.note}
+                              </p>
+                            )}
+                            {gem.sources?.length > 0 && (
+                              <p className="adm-vq-gem-sources">
+                                Sources:{" "}
+                                {gem.sources.map((src, i) => (
+                                  <span key={src.uri}>
+                                    {i > 0 && " · "}
+                                    <a
+                                      href={src.uri}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      {src.title}
+                                    </a>
+                                  </span>
+                                ))}
+                              </p>
+                            )}
+                            <p className="adm-vq-gem-foot">
+                              Matching fields are ticked for you. Filled-in and
+                              different fields stay unticked until you check
+                              them.
+                            </p>
+                          </div>
+                        )}
+
+                        {!gem?.found &&
+                          (hints.length > 0 ||
+                            (chain && vetForm.ownership !== "Corporate")) && (
+                            <div className="adm-vq-hints">
+                              {hints.length > 0 && (
+                                <>
+                                  <span className="adm-vq-hints-l">
+                                    Check closely:
+                                  </span>
+                                  {hints.map((h) => (
+                                    <span
+                                      key={h}
+                                      className="adm-ustatus adm-ustatus-suspended"
+                                    >
+                                      {h}
+                                    </span>
+                                  ))}
+                                </>
+                              )}
+                              {chain && vetForm.ownership !== "Corporate" && (
+                                <span className="adm-vq-chain">
+                                  Looks like part of <strong>{chain}</strong>.{" "}
+                                  <button
+                                    type="button"
+                                    className="adm-vq-chain-btn"
+                                    onClick={() =>
+                                      setVetForm((f) => ({
+                                        ...f,
+                                        ownership: "Corporate",
+                                      }))
+                                    }
+                                  >
+                                    Set ownership to Corporate
+                                  </button>
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                        <VetForm
+                          form={vetForm}
+                          setForm={setVetForm}
+                          onSave={activateQueueVet}
+                          saving={vetSaving}
+                          submitLabel="Activate & next"
+                          verifyChecks={vetVerifyChecks}
+                          setVerifyChecks={setVetVerifyChecks}
+                        />
+                        <p className="adm-vq-tip">
+                          {allTicked
+                            ? "Ready. Press Activate & next, or Ctrl + Enter (⌘ + Enter on a Mac)."
+                            : "Tick all six boxes to activate. Skip leaves this clinic inactive for later."}
+                        </p>
+                      </div>
                     </>
                   );
                 })()}
+
+                {!vetQueue && (
+                  <>
+                    <div className="adm-userfilters">
+                      {[
+                        { k: "all", label: "All" },
+                        { k: "active", label: "Active" },
+                        { k: "inactive", label: "Inactive" },
+                      ].map((f) => (
+                        <button
+                          key={f.k}
+                          className={`adm-userfilter${vetStatusFilter === f.k ? " active" : ""}`}
+                          onClick={() => {
+                            setVetStatusFilter(f.k);
+                            setVetPage(1);
+                          }}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="adm-searchbar">
+                      <input
+                        aria-label="Search vets by name or neighborhood"
+                        placeholder="Search by name or neighborhood"
+                        value={vetSearch}
+                        onChange={(e) => {
+                          setVetSearch(e.target.value);
+                          setVetPage(1);
+                        }}
+                      />
+                      {vetSearch && (
+                        <button
+                          type="button"
+                          className="adm-search-clear"
+                          aria-label="Clear search"
+                          onClick={() => setVetSearch("")}
+                        >
+                          <X size={15} strokeWidth={2.6} />
+                        </button>
+                      )}
+                    </div>
+
+                    {!showAddVet && (
+                      <div className="adm-vet-addrow">
+                        <button
+                          className="adm-addbtn adm-vet-addbtn"
+                          onClick={() => {
+                            closeAllEditors();
+                            setEditingVet(null);
+                            setShowAddVet(true);
+                            snapshotEditor(addVetForm);
+                            setAddVetVerifyChecks({
+                              address: false,
+                              phone: false,
+                              website: false,
+                              hours: false,
+                              neighborhood: false,
+                              ownership: false,
+                            });
+                          }}
+                        >
+                          + Add vet
+                        </button>
+                      </div>
+                    )}
+
+                    {showAddVet && (
+                      <VetForm
+                        form={addVetForm}
+                        setForm={setAddVetForm}
+                        onSave={addVet}
+                        onCancel={() => setShowAddVet(false)}
+                        saving={vetSaving}
+                        submitLabel="Add vet"
+                        verifyChecks={addVetVerifyChecks}
+                        setVerifyChecks={setAddVetVerifyChecks}
+                      />
+                    )}
+
+                    {vetsLoading && vets.length === 0 && (
+                      <p
+                        style={{
+                          color: "var(--color-muted)",
+                          fontSize: "14px",
+                        }}
+                      >
+                        Loading…
+                      </p>
+                    )}
+
+                    {(() => {
+                      if (!vetsLoading && filteredVets.length === 0) {
+                        return (
+                          <div className="adm-empty">
+                            <SubInboxIcon />
+                            <p className="no-vets">No vets found.</p>
+                          </div>
+                        );
+                      }
+                      const V_PAGE = 20;
+                      const totalPages = Math.max(
+                        1,
+                        Math.ceil(filteredVets.length / V_PAGE),
+                      );
+                      const pageSafe = Math.min(vetPage, totalPages);
+                      const paged = filteredVets.slice(
+                        (pageSafe - 1) * V_PAGE,
+                        pageSafe * V_PAGE,
+                      );
+                      return (
+                        <>
+                          <div className="adm-user-list">
+                            {paged.map((vet) => {
+                              const editing = editingVet === vet.id;
+                              const declined =
+                                vet.internal_notes === "declined_to_share";
+                              return (
+                                <div
+                                  key={vet.id}
+                                  data-vet-card={vet.id}
+                                  className="adm-user-card"
+                                >
+                                  <div className="adm-user-main">
+                                    <div className="adm-user-id">
+                                      <span className="adm-user-name">
+                                        {vet.name}
+                                      </span>
+                                      {vet.neighborhood && (
+                                        <span className="adm-user-email">
+                                          {vet.neighborhood}
+                                        </span>
+                                      )}
+                                      {vet.phone && (
+                                        <a
+                                          href={`tel:${vet.phone}`}
+                                          className="adm-vet-phone"
+                                        >
+                                          {formatPhone(vet.phone)}
+                                        </a>
+                                      )}
+                                    </div>
+                                    <div className="adm-user-badges">
+                                      {declined && (
+                                        <span className="adm-vet-declined">
+                                          Declined
+                                        </span>
+                                      )}
+                                      {vet.status !== "active" &&
+                                        !vet.last_verified && (
+                                          <span className="adm-vet-unverified">
+                                            <svg
+                                              aria-hidden="true"
+                                              width="12"
+                                              height="12"
+                                              viewBox="0 0 24 24"
+                                              fill="none"
+                                              stroke="currentColor"
+                                              strokeWidth="2.4"
+                                              strokeLinecap="round"
+                                              strokeLinejoin="round"
+                                              style={{ marginRight: "4px" }}
+                                            >
+                                              <path d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                                            </svg>
+                                            Needs verification
+                                          </span>
+                                        )}
+                                      <span
+                                        className={`adm-ustatus adm-ustatus-${vet.status === "active" ? "active" : "banned"}`}
+                                      >
+                                        {vet.status === "active"
+                                          ? "Active"
+                                          : "Inactive"}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="adm-user-actions adm-pv-actions">
+                                    <button
+                                      className="adm-b adm-b-outline"
+                                      onClick={() =>
+                                        editing
+                                          ? setEditingVet(null)
+                                          : startEditVet(vet)
+                                      }
+                                    >
+                                      {editing ? "Cancel" : "Edit"}
+                                    </button>
+                                    {vet.status === "active" ? (
+                                      <button
+                                        className="adm-b adm-b-outline"
+                                        onClick={() => toggleVetStatus(vet)}
+                                      >
+                                        Deactivate
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <button
+                                          className="adm-b adm-b-outline"
+                                          onClick={() =>
+                                            setCleanup({
+                                              mode: "delete",
+                                              source: {
+                                                kind: "vet",
+                                                id: String(vet.id),
+                                                name: vet.name,
+                                                phone: vet.phone,
+                                                status: vet.status,
+                                                city: vet.city,
+                                              },
+                                            })
+                                          }
+                                        >
+                                          Delete
+                                        </button>
+                                        <button
+                                          className="adm-b adm-b-primary"
+                                          onClick={() =>
+                                            startEditVet(vet, {
+                                              status: "active",
+                                            })
+                                          }
+                                        >
+                                          Activate
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  {editing && (
+                                    <VetForm
+                                      form={vetForm}
+                                      setForm={setVetForm}
+                                      onSave={saveVet}
+                                      onCancel={() => setEditingVet(null)}
+                                      saving={vetSaving}
+                                      submitLabel="Save changes"
+                                      verifyChecks={vetVerifyChecks}
+                                      setVerifyChecks={setVetVerifyChecks}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {totalPages > 1 && (
+                            <div className="adm-pager">
+                              <button
+                                className="adm-pager-btn"
+                                disabled={pageSafe <= 1}
+                                onClick={() =>
+                                  setVetPage(Math.max(1, pageSafe - 1))
+                                }
+                              >
+                                <svg
+                                  aria-hidden="true"
+                                  width="16"
+                                  height="16"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.5"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <path d="M15 18l-6-6 6-6" />
+                                </svg>
+                                Previous
+                              </button>
+                              <span className="adm-pager-info">
+                                Page {pageSafe} of {totalPages}
+                              </span>
+                              <button
+                                className="adm-pager-btn"
+                                disabled={pageSafe >= totalPages}
+                                onClick={() =>
+                                  setVetPage(Math.min(totalPages, pageSafe + 1))
+                                }
+                              >
+                                Next
+                                <svg
+                                  aria-hidden="true"
+                                  width="16"
+                                  height="16"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.5"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <path d="M9 18l6-6-6-6" />
+                                </svg>
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </>
+                )}
               </div>
             )}
 
@@ -9279,30 +11012,30 @@ export default function AdminPage() {
                         here it's read once, and only by someone looking at a
                         vet that actually has sheet prices. */}
                     {!pricesLoading && vetPrices.length > 0 && (
-                        <p className="adm-price-sheet-note">
-                          {/* Three sentences, one per button, each saying what
+                      <p className="adm-price-sheet-note">
+                        {/* Three sentences, one per button, each saying what
                               the button does to the price. The previous version
                               explained the reasoning in one long sentence, and
                               the reasoning is not what someone standing at this
                               screen needs. */}
-                          <span>
-                            <strong>Edit</strong> &mdash; changes the price and
-                            keeps it. The pill becomes{" "}
-                            <strong>Set in Admin</strong>, and the call sheet
-                            stops updating that service for this clinic.
-                          </span>
-                          <span>
-                            <strong>Add note</strong> &mdash; saves the note
-                            only. The call sheet keeps updating the price.
-                          </span>
-                          <span>
-                            <strong>Use the call sheet&rsquo;s price</strong>
-                            {" "} &mdash; undoes an Edit. It only appears on a
-                            price marked <strong>Set in Admin</strong>, and the
-                            number doesn&rsquo;t change until the next sync.
-                          </span>
-                        </p>
-                      )}
+                        <span>
+                          <strong>Edit</strong> &mdash; changes the price and
+                          keeps it. The pill becomes{" "}
+                          <strong>Set in Admin</strong>, and the call sheet
+                          stops updating that service for this clinic.
+                        </span>
+                        <span>
+                          <strong>Add note</strong> &mdash; saves the note only.
+                          The call sheet keeps updating the price.
+                        </span>
+                        <span>
+                          <strong>Use the call sheet&rsquo;s price</strong>{" "}
+                          &mdash; undoes an Edit. It only appears on a price
+                          marked <strong>Set in Admin</strong>, and the number
+                          doesn&rsquo;t change until the next sync.
+                        </span>
+                      </p>
+                    )}
                     <div className="adm-price-head">
                       <p className="adm-price-count">
                         {pricesLoading
@@ -9393,33 +11126,33 @@ export default function AdminPage() {
                             {cat !== prevCat && (
                               <p className="adm-price-group-h">{cat}</p>
                             )}
-                          <div className="adm-user-card">
-                            <div className="adm-user-main">
-                              <div className="adm-user-id">
-                                <span className="adm-user-name">
-                                  {p.services?.name || "—"}
-                                </span>
-                                {tierLabel(p) && (
-                                  <span className="adm-price-band">
-                                    {tierLabel(p)}
+                            <div className="adm-user-card">
+                              <div className="adm-user-main">
+                                <div className="adm-user-id">
+                                  <span className="adm-user-name">
+                                    {p.services?.name || "—"}
                                   </span>
-                                )}
-                                <span className="adm-price-value">
-                                  {p.call_for_quote
-                                    ? "Call for quote"
-                                    : p.price_low
-                                      ? formatPrice(
-                                          p.price_low,
-                                          p.price_high,
-                                          p.price_type,
-                                        )
-                                      : "No price set"}
-                                  {!p.call_for_quote && p.price_low && (
-                                    <span className="adm-price-type">
-                                      ({p.price_type})
+                                  {tierLabel(p) && (
+                                    <span className="adm-price-band">
+                                      {tierLabel(p)}
                                     </span>
                                   )}
-                                  {/* Provenance reads best attached to the
+                                  <span className="adm-price-value">
+                                    {p.call_for_quote
+                                      ? "Call for quote"
+                                      : p.price_low
+                                        ? formatPrice(
+                                            p.price_low,
+                                            p.price_high,
+                                            p.price_type,
+                                          )
+                                        : "No price set"}
+                                    {!p.call_for_quote && p.price_low && (
+                                      <span className="adm-price-type">
+                                        ({p.price_type})
+                                      </span>
+                                    )}
+                                    {/* Provenance reads best attached to the
                                       thing it describes — this says where
                                       *this number* came from, so it belongs on
                                       the same line as the number. It was a
@@ -9432,127 +11165,127 @@ export default function AdminPage() {
                                       quiet text here it needs no shape of its
                                       own, and the badge row goes back to
                                       holding only species. */}
-                                  {p.source === "sheet" && (
-                                    <span className="adm-sheet-owned">
-                                      From call sheet
-                                    </span>
-                                  )}
-                                  {/* An overridden price says so in the same
+                                    {p.source === "sheet" && (
+                                      <span className="adm-sheet-owned">
+                                        From call sheet
+                                      </span>
+                                    )}
+                                    {/* An overridden price says so in the same
                                       slot, in terracotta rather than the
                                       neutral grey — it's the one state on this
                                       card where the number came from a person
                                       deciding rather than from an import. */}
-                                  {isAdminOwnedPrice(p) && (
-                                    <span className="adm-sheet-owned adm-price-overridden">
-                                      Set in Admin
-                                    </span>
-                                  )}
-                                </span>
-                                {/* What the sheet holds for this service while
+                                    {isAdminOwnedPrice(p) && (
+                                      <span className="adm-sheet-owned adm-price-overridden">
+                                        Set in Admin
+                                      </span>
+                                    )}
+                                  </span>
+                                  {/* What the sheet holds for this service while
                                     the override is in force. The sync rewrites
                                     it every run, so this stays true as the
                                     sheet changes — the point being that an
                                     override you can't audit is worse than no
                                     override at all. Hidden when the sheet
                                     agrees, since there's nothing to compare. */}
-                                {isAdminOwnedPrice(p) && p.sheet_value && (
-                                  <span className="adm-sheet-says">
-                                    The call sheet says {p.sheet_value} &mdash;
-                                    this price is overriding it
-                                  </span>
-                                )}
-                                {/* A handed-back price keeps its number until
-                                    the next sync, so without this the action
-                                    appears to have done nothing at all. */}
-                                {p.source === "sheet" &&
-                                  p.sheet_value &&
-                                  p.sheet_value !==
-                                    formatPrice(
-                                      p.price_low,
-                                      p.price_high,
-                                      p.price_type,
-                                    ) && (
-                                    <span className="adm-sheet-says adm-reverting">
-                                      Reverting to {p.sheet_value} on the
-                                      next sync
+                                  {isAdminOwnedPrice(p) && p.sheet_value && (
+                                    <span className="adm-sheet-says">
+                                      The call sheet says {p.sheet_value}{" "}
+                                      &mdash; this price is overriding it
                                     </span>
                                   )}
-                                {/* Once the two agree there is nothing
-                                    pending, so the card goes back to the
-                                    ordinary sheet-owned wording. */}
-                                {p.source === "sheet" &&
-                                  (!p.sheet_value ||
-                                    p.sheet_value ===
+                                  {/* A handed-back price keeps its number until
+                                    the next sync, so without this the action
+                                    appears to have done nothing at all. */}
+                                  {p.source === "sheet" &&
+                                    p.sheet_value &&
+                                    p.sheet_value !==
                                       formatPrice(
                                         p.price_low,
                                         p.price_high,
                                         p.price_type,
-                                      )) && (
-                                    <span className="adm-sheet-says">
-                                      The call sheet controls this price.
-                                      Edit it here to take it over.
+                                      ) && (
+                                      <span className="adm-sheet-says adm-reverting">
+                                        Reverting to {p.sheet_value} on the next
+                                        sync
+                                      </span>
+                                    )}
+                                  {/* Once the two agree there is nothing
+                                    pending, so the card goes back to the
+                                    ordinary sheet-owned wording. */}
+                                  {p.source === "sheet" &&
+                                    (!p.sheet_value ||
+                                      p.sheet_value ===
+                                        formatPrice(
+                                          p.price_low,
+                                          p.price_high,
+                                          p.price_type,
+                                        )) && (
+                                      <span className="adm-sheet-says">
+                                        The call sheet controls this price. Edit
+                                        it here to take it over.
+                                      </span>
+                                    )}
+                                </div>
+                                <div className="adm-user-badges">
+                                  {p.species && (
+                                    <span className="adm-price-species">
+                                      {p.species}
                                     </span>
                                   )}
+                                </div>
                               </div>
-                              <div className="adm-user-badges">
-                                {p.species && (
-                                  <span className="adm-price-species">
-                                    {p.species}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
 
-                            {/* call_for_quote no longer belongs in either
+                              {/* call_for_quote no longer belongs in either
                                 condition. It used to render a pill here; with
                                 that gone, a call-for-quote price with no note
                                 still opened this block and an empty tags row,
                                 leaving two dividers with nothing between
                                 them. */}
-                            {(p.includes_bloodwork ||
-                              p.includes_xrays ||
-                              p.includes_anesthesia ||
-                              hasText(p.notes)) && (
-                              <div className="adm-price-details">
-                                {(p.includes_bloodwork ||
-                                  p.includes_xrays ||
-                                  p.includes_anesthesia) && (
-                                  <div className="adm-price-tags">
-                                    {p.includes_bloodwork && (
-                                      <span className="adm-price-tag">
-                                        + Bloodwork
-                                      </span>
-                                    )}
-                                    {p.includes_xrays && (
-                                      <span className="adm-price-tag">
-                                        + X-rays
-                                      </span>
-                                    )}
-                                    {p.includes_anesthesia && (
-                                      <span className="adm-price-tag">
-                                        + Anesthesia
-                                      </span>
-                                    )}
-                                    {/* No "Call for quote" pill here. The
+                              {(p.includes_bloodwork ||
+                                p.includes_xrays ||
+                                p.includes_anesthesia ||
+                                hasText(p.notes)) && (
+                                <div className="adm-price-details">
+                                  {(p.includes_bloodwork ||
+                                    p.includes_xrays ||
+                                    p.includes_anesthesia) && (
+                                    <div className="adm-price-tags">
+                                      {p.includes_bloodwork && (
+                                        <span className="adm-price-tag">
+                                          + Bloodwork
+                                        </span>
+                                      )}
+                                      {p.includes_xrays && (
+                                        <span className="adm-price-tag">
+                                          + X-rays
+                                        </span>
+                                      )}
+                                      {p.includes_anesthesia && (
+                                        <span className="adm-price-tag">
+                                          + Anesthesia
+                                        </span>
+                                      )}
+                                      {/* No "Call for quote" pill here. The
                                         price value above already says it, and
                                         this row is for what's included in a
                                         price — bloodwork, x-rays, anesthesia —
                                         not for the price itself. */}
-                                  </div>
-                                )}
-                                {hasText(p.notes) && (
-                                  <div
-                                    className="adm-price-note"
-                                    dangerouslySetInnerHTML={{
-                                      __html: p.notes,
-                                    }}
-                                  />
-                                )}
-                              </div>
-                            )}
+                                    </div>
+                                  )}
+                                  {hasText(p.notes) && (
+                                    <div
+                                      className="adm-price-note"
+                                      dangerouslySetInnerHTML={{
+                                        __html: p.notes,
+                                      }}
+                                    />
+                                  )}
+                                </div>
+                              )}
 
-                            <div className="adm-user-actions adm-pv-actions adm-price-actions">
-                              {/* Edit is available on every price, whatever its
+                              <div className="adm-user-actions adm-pv-actions adm-price-actions">
+                                {/* Edit is available on every price, whatever its
                                   source. It used to be hidden on call-sheet
                                   prices because the sync reconciles them by
                                   value: an edit from $95 to $100 looked like a
@@ -9564,53 +11297,54 @@ export default function AdminPage() {
                                   any vet+service holding an 'admin' row, so
                                   saving here takes the price over and it
                                   stands. */}
-                              <button
-                                className="adm-b adm-b-outline"
-                                onClick={() => {
-                                  if (editing) {
-                                    setEditingPrice(null);
-                                  } else {
-                                    setShowAddPrice(false);
-                                    // One editor at a time — the note panel
-                                    // and the full price form both edit the
-                                    // same field, so two open at once is two
-                                    // drafts of it.
-                                    setEditingNote(null);
-                                    setNoteDraft("");
-                                    setHandBackConfirm(null);
-                                    setEditingPrice(p.id);
-                                    setPriceForm({
-                                      service_id: p.service_id,
-                                      price_low: p.price_low ?? "",
-                                      price_high: p.price_high ?? "",
-                                      price_type: p.price_type || "",
-                                      includes_bloodwork: p.includes_bloodwork,
-                                      includes_xrays: p.includes_xrays,
-                                      includes_anesthesia:
-                                        p.includes_anesthesia,
-                                      species: p.species || "",
-                                      species_other: "",
-                                      call_for_quote: p.call_for_quote,
-                                      notes: p.notes || "",
-                                      vaccines_included:
-                                        p.vaccines_included || "",
-                                      applies_min_lbs:
-                                        p.applies_min_lbs != null
-                                          ? String(p.applies_min_lbs)
-                                          : "",
-                                      applies_max_lbs:
-                                        p.applies_max_lbs != null
-                                          ? String(p.applies_max_lbs)
-                                          : "",
-                                    });
-                                    setEditPriceError(false);
-                                  }
-                                }}
-                              >
-                                {editing ? "Cancel" : "Edit"}
-                              </button>
+                                <button
+                                  className="adm-b adm-b-outline"
+                                  onClick={() => {
+                                    if (editing) {
+                                      setEditingPrice(null);
+                                    } else {
+                                      setShowAddPrice(false);
+                                      // One editor at a time — the note panel
+                                      // and the full price form both edit the
+                                      // same field, so two open at once is two
+                                      // drafts of it.
+                                      setEditingNote(null);
+                                      setNoteDraft("");
+                                      setHandBackConfirm(null);
+                                      setEditingPrice(p.id);
+                                      setPriceForm({
+                                        service_id: p.service_id,
+                                        price_low: p.price_low ?? "",
+                                        price_high: p.price_high ?? "",
+                                        price_type: p.price_type || "",
+                                        includes_bloodwork:
+                                          p.includes_bloodwork,
+                                        includes_xrays: p.includes_xrays,
+                                        includes_anesthesia:
+                                          p.includes_anesthesia,
+                                        species: p.species || "",
+                                        species_other: "",
+                                        call_for_quote: p.call_for_quote,
+                                        notes: p.notes || "",
+                                        vaccines_included:
+                                          p.vaccines_included || "",
+                                        applies_min_lbs:
+                                          p.applies_min_lbs != null
+                                            ? String(p.applies_min_lbs)
+                                            : "",
+                                        applies_max_lbs:
+                                          p.applies_max_lbs != null
+                                            ? String(p.applies_max_lbs)
+                                            : "",
+                                      });
+                                      setEditPriceError(false);
+                                    }
+                                  }}
+                                >
+                                  {editing ? "Cancel" : "Edit"}
+                                </button>
 
-                              {/* Note-only, and only on call-sheet prices —
+                                {/* Note-only, and only on call-sheet prices —
                                   this is the one path that does NOT take the
                                   price over. The sheet stopped carrying price
                                   notes when column AL was retired, so nothing
@@ -9620,117 +11354,120 @@ export default function AdminPage() {
                                   the full form, and saving that would freeze
                                   the number against the sheet as a side
                                   effect of writing a sentence. */}
-                              {p.source === "sheet" && (
-                                <button
-                                  className="adm-b adm-b-outline"
-                                  onClick={() => {
-                                    if (noteEditing) {
-                                      setEditingNote(null);
-                                      setNoteDraft("");
-                                      setHandBackConfirm(null);
-                                    } else {
-                                      setShowAddPrice(false);
-                                      setEditingPrice(null);
-                                      setEditingNote(p.id);
-                                      setNoteDraft(p.notes || "");
-                                    }
-                                  }}
-                                >
-                                  {noteEditing
-                                    ? "Cancel"
-                                    : hasText(p.notes)
-                                      ? "Edit note"
-                                      : "Add note"}
-                                </button>
-                              )}
+                                {p.source === "sheet" && (
+                                  <button
+                                    className="adm-b adm-b-outline"
+                                    onClick={() => {
+                                      if (noteEditing) {
+                                        setEditingNote(null);
+                                        setNoteDraft("");
+                                        setHandBackConfirm(null);
+                                      } else {
+                                        setShowAddPrice(false);
+                                        setEditingPrice(null);
+                                        setEditingNote(p.id);
+                                        setNoteDraft(p.notes || "");
+                                      }
+                                    }}
+                                  >
+                                    {noteEditing
+                                      ? "Cancel"
+                                      : hasText(p.notes)
+                                        ? "Edit note"
+                                        : "Add note"}
+                                  </button>
+                                )}
 
-                              {/* The way out of an override. The confirm is a
+                                {/* The way out of an override. The confirm is a
                                   block of its own below this row rather than a
                                   member of it — a sentence of explanation
                                   inside a flex row of 42px buttons stretched
                                   the row and left the question nowhere near the
                                   button it belonged to. */}
-                              {isAdminOwnedPrice(p) &&
-                                (handBackConfirm === p.id ? null : (
-                                  <button
-                                    className="adm-b adm-b-outline"
-                                    onClick={() => setHandBackConfirm(p.id)}
-                                  >
-                                    Use the call sheet&rsquo;s price
-                                  </button>
-                                ))}
-                              {isDeleting ? (
-                                <div className="adm-team-confirm">
-                                  <span className="adm-team-confirm-q">
-                                    Delete this price?
-                                  </span>
-                                  <div className="adm-team-confirm-btns">
+                                {isAdminOwnedPrice(p) &&
+                                  (handBackConfirm === p.id ? null : (
                                     <button
                                       className="adm-b adm-b-outline"
-                                      onClick={() =>
-                                        setDeletePriceConfirm(null)
-                                      }
+                                      onClick={() => setHandBackConfirm(p.id)}
                                     >
-                                      Cancel
+                                      Use the call sheet&rsquo;s price
                                     </button>
-                                    <button
-                                      className="adm-b adm-b-danger"
-                                      onClick={() => deletePrice(p.id)}
-                                    >
-                                      Delete
-                                    </button>
+                                  ))}
+                                {isDeleting ? (
+                                  <div className="adm-team-confirm">
+                                    <span className="adm-team-confirm-q">
+                                      Delete this price?
+                                    </span>
+                                    <div className="adm-team-confirm-btns">
+                                      <button
+                                        className="adm-b adm-b-outline"
+                                        onClick={() =>
+                                          setDeletePriceConfirm(null)
+                                        }
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        className="adm-b adm-b-danger"
+                                        onClick={() => deletePrice(p.id)}
+                                      >
+                                        Delete
+                                      </button>
+                                    </div>
                                   </div>
-                                </div>
-                              ) : (
-                                <button
-                                  className="adm-b adm-b-danger"
-                                  onClick={() => setDeletePriceConfirm(p.id)}
-                                >
-                                  Delete
-                                </button>
-                              )}
-                            </div>
+                                ) : (
+                                  <button
+                                    className="adm-b adm-b-danger"
+                                    onClick={() => setDeletePriceConfirm(p.id)}
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
 
-                            {/* Full width, under the buttons, so the question
+                              {/* Full width, under the buttons, so the question
                                 and its two answers sit together at any width
                                 instead of fighting the button row for space.
                                 Below rather than above on mobile too: it reads
                                 as the consequence of the button you just
                                 pressed, which was directly above it. */}
-                            {isAdminOwnedPrice(p) &&
-                              handBackConfirm === p.id && (
-                                <div className="adm-handback">
-                                  <p className="adm-handback-q">
-                                    Give this price back to the call sheet?
-                                  </p>
-                                  <p className="adm-handback-body">
-                                    Your price stays on the site until the next
-                                    sync, then the call sheet&rsquo;s value
-                                    {p.sheet_value ? ` (${p.sheet_value})` : ""}
-                                    {" "} replaces it. Any note you&rsquo;ve written is
-                                    kept.
-                                  </p>
-                                  <div className="adm-handback-actions">
-                                    <button
-                                      className="adm-b adm-b-outline"
-                                      onClick={() => setHandBackConfirm(null)}
-                                    >
-                                      Cancel
-                                    </button>
-                                    <button
-                                      className="adm-b adm-b-navy"
-                                      disabled={handBackSaving === p.id}
-                                      onClick={() => handBackToSheet(p.id)}
-                                    >
-                                      {handBackSaving === p.id
-                                        ? "Saving…"
-                                        : "Give it back"}
-                                    </button>
+                              {isAdminOwnedPrice(p) &&
+                                handBackConfirm === p.id && (
+                                  <div className="adm-handback">
+                                    <p className="adm-handback-q">
+                                      Give this price back to the call sheet?
+                                    </p>
+                                    <p className="adm-handback-body">
+                                      Your price stays on the site until the
+                                      next sync, then the call sheet&rsquo;s
+                                      value
+                                      {p.sheet_value
+                                        ? ` (${p.sheet_value})`
+                                        : ""}{" "}
+                                      replaces it. Any note you&rsquo;ve written
+                                      is kept.
+                                    </p>
+                                    <div className="adm-handback-actions">
+                                      <button
+                                        className="adm-b adm-b-outline"
+                                        onClick={() => setHandBackConfirm(null)}
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        className="adm-b adm-b-navy"
+                                        disabled={handBackSaving === p.id}
+                                        onClick={() => handBackToSheet(p.id)}
+                                      >
+                                        {handBackSaving === p.id
+                                          ? "Saving…"
+                                          : "Give it back"}
+                                      </button>
+                                    </div>
                                   </div>
-                                </div>
-                              )}
+                                )}
 
-                            {/* Said before the save, not after it. Taking a
+                              {/* Said before the save, not after it. Taking a
                                 price over from the sheet is a real change of
                                 ownership — Susan's cell stops affecting this
                                 service for this clinic — and discovering that
@@ -9738,81 +11475,81 @@ export default function AdminPage() {
                                 decide against it. Only on sheet prices: for
                                 one Admin already owns, saving changes nothing
                                 about where it comes from. */}
-                            {editing && p.source === "sheet" && (
-                              <p className="adm-takeover-note">
-                                Save this and you take the price over. The call
-                                sheet will stop changing{" "}
-                                {p.services?.name || "this service"} for this
-                                clinic until you give it back. If you only
-                                wanted to add a note, cancel and use{" "}
-                                <strong>
-                                  {hasText(p.notes) ? "Edit note" : "Add note"}
-                                </strong>{" "}
-                                instead &mdash; that leaves the call sheet in
-                                charge of the number.
-                              </p>
-                            )}
+                              {editing && p.source === "sheet" && (
+                                <p className="adm-takeover-note">
+                                  Save this and you take the price over. The
+                                  call sheet will stop changing{" "}
+                                  {p.services?.name || "this service"} for this
+                                  clinic until you give it back. If you only
+                                  wanted to add a note, cancel and use{" "}
+                                  <strong>
+                                    {hasText(p.notes)
+                                      ? "Edit note"
+                                      : "Add note"}
+                                  </strong>{" "}
+                                  instead &mdash; that leaves the call sheet in
+                                  charge of the number.
+                                </p>
+                              )}
 
-                            {editing && (
-                              <PriceForm
-                                form={priceForm}
-                                setForm={setPriceForm}
-                                services={services}
-                                onSave={() => savePrice(priceForm)}
-                                onCancel={() => setEditingPrice(null)}
-                                saving={priceSaving}
-                                submitLabel="Save changes"
-                                error={editPriceError}
-                              />
-                            )}
+                              {editing && (
+                                <PriceForm
+                                  form={priceForm}
+                                  setForm={setPriceForm}
+                                  services={services}
+                                  onSave={() => savePrice(priceForm)}
+                                  onCancel={() => setEditingPrice(null)}
+                                  saving={priceSaving}
+                                  submitLabel="Save changes"
+                                  error={editPriceError}
+                                />
+                              )}
 
-                            {/* One field, so it gets one field's worth of
+                              {/* One field, so it gets one field's worth of
                                 chrome rather than the whole price form with
                                 everything in it disabled. Same editor and the
                                 same wording as the Price note field inside
                                 PriceForm, so a note written here and a note
                                 written there are plainly the same thing. */}
-                            {noteEditing && (
-                              <div className="adm-notepanel">
-                                <label className="adm-field-label">
-                                  Price note{" "}
-                                  <span className="adm-note-tag">
-                                    Public
-                                  </span>
-                                </label>
-                                <p className="adm-notepanel-hint">
-                                  Shown to visitors beneath this price (e.g.
-                                  &ldquo;Exam fee waived on first visit&rdquo;).
-                                  Saved here, not in the call sheet — a later
-                                  sync won&rsquo;t clear it.
-                                </p>
-                                <RichTextEditor
-                                  value={noteDraft}
-                                  onChange={setNoteDraft}
-                                  placeholder="Optional"
-                                />
-                                <div className="adm-notepanel-actions">
-                                  <button
-                                    className="adm-b adm-b-outline"
-                                    onClick={() => {
-                                      setEditingNote(null);
-                                      setNoteDraft("");
-                                      setHandBackConfirm(null);
-                                    }}
-                                  >
-                                    Cancel
-                                  </button>
-                                  <button
-                                    className="adm-b adm-b-primary"
-                                    onClick={() => savePriceNote(p.id)}
-                                    disabled={noteSaving}
-                                  >
-                                    {noteSaving ? "Saving…" : "Save note"}
-                                  </button>
+                              {noteEditing && (
+                                <div className="adm-notepanel">
+                                  <label className="adm-field-label">
+                                    Price note{" "}
+                                    <span className="adm-note-tag">Public</span>
+                                  </label>
+                                  <p className="adm-notepanel-hint">
+                                    Shown to visitors beneath this price (e.g.
+                                    &ldquo;Exam fee waived on first
+                                    visit&rdquo;). Saved here, not in the call
+                                    sheet — a later sync won&rsquo;t clear it.
+                                  </p>
+                                  <RichTextEditor
+                                    value={noteDraft}
+                                    onChange={setNoteDraft}
+                                    placeholder="Optional"
+                                  />
+                                  <div className="adm-notepanel-actions">
+                                    <button
+                                      className="adm-b adm-b-outline"
+                                      onClick={() => {
+                                        setEditingNote(null);
+                                        setNoteDraft("");
+                                        setHandBackConfirm(null);
+                                      }}
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      className="adm-b adm-b-primary"
+                                      onClick={() => savePriceNote(p.id)}
+                                      disabled={noteSaving}
+                                    >
+                                      {noteSaving ? "Saving…" : "Save note"}
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            )}
-                          </div>
+                              )}
+                            </div>
                           </Fragment>
                         );
                       })}
@@ -10014,10 +11751,9 @@ export default function AdminPage() {
                               </div>
                               <p className="adm-sync-guide-note">
                                 <strong>Verified by Susan</strong> (
-                                <code>AK</code>) and the old price-notes
-                                column (<code>AL</code>) are retired and no
-                                longer read &mdash; see below. Leave them
-                                where they are.
+                                <code>AK</code>) and the old price-notes column
+                                (<code>AL</code>) are retired and no longer read
+                                &mdash; see below. Leave them where they are.
                               </p>
                             </div>
                             <div className="adm-sync-guide-list">
@@ -10139,9 +11875,9 @@ export default function AdminPage() {
                                     Susan can use it as scratch space &mdash;
                                     nothing reads it &mdash; but deleting the
                                     column shifts the{" "}
-                                    <strong>Clinic note</strong> (<code>AM</code>)
-                                    left and the sync starts reading the wrong
-                                    field
+                                    <strong>Clinic note</strong> (
+                                    <code>AM</code>) left and the sync starts
+                                    reading the wrong field
                                   </li>
                                 </ul>
                               </div>
@@ -10190,9 +11926,9 @@ export default function AdminPage() {
                                 </p>
                                 <ul>
                                   <li>
-                                    <strong>Staff note</strong> (
-                                    <code>AJ</code>) &mdash; what was said on
-                                    the call, who to ask for, when to try again
+                                    <strong>Staff note</strong> (<code>AJ</code>
+                                    ) &mdash; what was said on the call, who to
+                                    ask for, when to try again
                                   </li>
                                   <li>
                                     <strong>Never shown publicly.</strong> They
@@ -10293,10 +12029,9 @@ export default function AdminPage() {
                                   </li>
                                   <li>
                                     <strong>Verified by Susan</strong> (
-                                    <code>AK</code>) and{" "}
-                                    <code>AL</code> are unread on purpose. They
-                                    stay as spacers so the{" "}
-                                    <strong>Clinic note</strong> (
+                                    <code>AK</code>) and <code>AL</code> are
+                                    unread on purpose. They stay as spacers so
+                                    the <strong>Clinic note</strong> (
                                     <code>AM</code>) doesn&rsquo;t move
                                   </li>
                                   <li>
@@ -10409,8 +12144,8 @@ export default function AdminPage() {
                                     <strong>Admin wins by default.</strong>{" "}
                                     Select a row to let the call sheet&rsquo;s
                                     value win instead, then press{" "}
-                                    <strong>Sync now</strong>. Selecting
-                                    nothing changes nothing.
+                                    <strong>Sync now</strong>. Selecting nothing
+                                    changes nothing.
                                   </p>
                                   <div className="adm-diff-filters">
                                     {[
@@ -10865,59 +12600,59 @@ export default function AdminPage() {
                                     </div>
                                   )}
                                   {csMatches.slice(0, 20).map((v) => {
-                                      const realIdx = activeQueue.findIndex(
-                                        (q) =>
-                                          q.id === v.id &&
-                                          q._source === v._source,
-                                      );
-                                      return (
-                                        <div
-                                          key={v.id + v._source}
+                                    const realIdx = activeQueue.findIndex(
+                                      (q) =>
+                                        q.id === v.id &&
+                                        q._source === v._source,
+                                    );
+                                    return (
+                                      <div
+                                        key={v.id + v._source}
+                                        style={{
+                                          padding: "11px 12px",
+                                          cursor: "pointer",
+                                          fontSize: "max(16px, 1em)",
+                                          fontWeight: 500,
+                                          color: "var(--color-navy-dark)",
+                                          borderBottom:
+                                            "1px solid var(--color-badge-neutral-bg)",
+                                        }}
+                                        onMouseDown={() => {
+                                          if (callPrices.length > 0) {
+                                            setUnsavedModal({
+                                              message:
+                                                "You have unsaved prices. Jump to another vet anyway?",
+                                              action: () => {
+                                                setCallIndex(realIdx);
+                                                setCallPrices([]);
+                                                setLockedVetId(null);
+                                                setLockedVetName("");
+                                                setCallSheetSearch("");
+                                              },
+                                            });
+                                            return;
+                                          }
+                                          setCallIndex(realIdx);
+                                          setCallPrices([]);
+                                          setLockedVetId(null);
+                                          setLockedVetName("");
+                                          setCallSheetSearch("");
+                                        }}
+                                      >
+                                        {v.name}
+                                        <span
                                           style={{
-                                            padding: "11px 12px",
-                                            cursor: "pointer",
-                                            fontSize: "max(16px, 1em)",
+                                            fontSize: "13px",
                                             fontWeight: 500,
-                                            color: "var(--color-navy-dark)",
-                                            borderBottom:
-                                              "1px solid var(--color-badge-neutral-bg)",
-                                          }}
-                                          onMouseDown={() => {
-                                            if (callPrices.length > 0) {
-                                              setUnsavedModal({
-                                                message:
-                                                  "You have unsaved prices. Jump to another vet anyway?",
-                                                action: () => {
-                                                  setCallIndex(realIdx);
-                                                  setCallPrices([]);
-                                                  setLockedVetId(null);
-                                                  setLockedVetName("");
-                                                  setCallSheetSearch("");
-                                                },
-                                              });
-                                              return;
-                                            }
-                                            setCallIndex(realIdx);
-                                            setCallPrices([]);
-                                            setLockedVetId(null);
-                                            setLockedVetName("");
-                                            setCallSheetSearch("");
+                                            color: "var(--color-muted)",
+                                            marginLeft: "8px",
                                           }}
                                         >
-                                          {v.name}
-                                          <span
-                                            style={{
-                                              fontSize: "13px",
-                                              fontWeight: 500,
-                                              color: "var(--color-muted)",
-                                              marginLeft: "8px",
-                                            }}
-                                          >
-                                            #{realIdx + 1}
-                                          </span>
-                                        </div>
-                                      );
-                                    })}
+                                          #{realIdx + 1}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               )}
                             </div>

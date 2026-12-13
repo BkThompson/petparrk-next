@@ -1036,7 +1036,7 @@ export default function Home() {
                               // letterSpacing: "0.02em",
                             }}
                           >
-                            {[vet.neighborhood, vet.city]
+                            {[vet.neighborhood && vet.neighborhood.trim().toLowerCase() !== (vet.city || "").trim().toLowerCase() ? vet.neighborhood : null, vet.city]
                               .filter(Boolean)
                               .join(" · ")}
                           </p>

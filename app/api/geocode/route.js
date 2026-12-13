@@ -88,12 +88,61 @@ export async function POST(req) {
     const data = await res.json();
     const components = data.results?.[0]?.address_components;
     if (!components) return Response.json({ neighborhood: null });
+    // Coordinates come back in the same answer, so return them too. Admin
+    // already expects lat/lng here, and "vets near you" can only rank clinics
+    // that have them. One lookup, no extra charge.
+    const loc = data.results[0].geometry?.location;
+    const lat = typeof loc?.lat === "number" ? loc.lat : null;
+    const lng = typeof loc?.lng === "number" ? loc.lng : null;
 
-    const neighborhood = components.find(
+    let neighborhood = components.find(
       (c) =>
         c.types.includes("neighborhood") ||
         c.types.includes("sublocality_level_1"),
     );
+
+    // A street address usually comes back without a neighborhood (Google
+    // gives street, city, county, state and zip only). Owner rule (13 Dec
+    // 2026): every clinic gets a neighborhood, because Find a Vet filters by
+    // it. Sources, best first:
+    //   1. Google: which neighborhood contains this map pin?
+    //   2. OpenStreetMap (free): neighbourhood / quarter / suburb at the pin.
+    //   3. The clinic's city, for places that have no named neighborhood.
+    let source = neighborhood ? "google" : null;
+    let name = neighborhood?.long_name || null;
+    if (!name && lat !== null && lng !== null) {
+      for (const type of ["neighborhood", "sublocality_level_1"]) {
+        const r2 = await fetch(
+          "https://maps.googleapis.com/maps/api/geocode/json?latlng=" +
+            lat + "," + lng + "&result_type=" + type + "&key=" + key,
+        );
+        const d2 = await r2.json();
+        const hit = d2.results?.[0]?.address_components?.find((c) =>
+          c.types.includes(type),
+        );
+        if (hit) {
+          name = hit.long_name;
+          source = "google";
+          break;
+        }
+      }
+    }
+    // Google's place search knows many more named neighborhoods than its
+    // drawn boundaries ("neighborhoods in Fresno, CA" returns Tower District,
+    // Lowell, Fulton Village...). Take the closest one within about 1.5 miles.
+    if (!name && lat !== null && lng !== null && city) {
+      name = await googleNearestNeighborhood(lat, lng, city, key);
+      if (name) source = "google-search";
+    }
+    if (!name && lat !== null && lng !== null) {
+      name = await osmNeighborhood(lat, lng, city);
+      if (name) source = "openstreetmap";
+    }
+    if (!name && city) {
+      name = city;
+      source = "city";
+    }
+    if (name) neighborhood = { long_name: name };
 
     // When nothing matches, log what Google actually returned. The two types
     // above are the usual ones, but Google labels the same place differently
@@ -107,10 +156,97 @@ export async function POST(req) {
         JSON.stringify(components.map((c) => c.types.join("|"))),
       );
     }
-    return Response.json({ neighborhood: neighborhood?.long_name || null });
+    return Response.json({
+      neighborhood: neighborhood?.long_name || null,
+      neighborhood_source: source,
+      lat,
+      lng,
+    });
   } catch (err) {
     // Never block a vet from being saved because a lookup failed.
     console.error("[geocode] lookup failed:", err?.message);
     return Response.json({ neighborhood: null });
+  }
+}
+
+// OpenStreetMap's free lookup allows one request per second and asks callers
+// to identify themselves (OSM_CONTACT in .env.local, optional). Requests are
+// queued so Fill's parallel workers never go faster than that.
+let osmQueue = Promise.resolve();
+function osmNeighborhood(lat, lng, city) {
+  const run = async () => {
+    await new Promise((r) => setTimeout(r, 1100));
+    try {
+      const contact = process.env.OSM_CONTACT ? " (" + process.env.OSM_CONTACT + ")" : "";
+      const res = await fetch(
+        "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=16&addressdetails=1&lat=" +
+          lat + "&lon=" + lng,
+        { headers: { "User-Agent": "PetParrk-admin/1.0" + contact } },
+      );
+      const d = await res.json();
+      const a = d?.address || {};
+      const cityName = (city || "").trim().toLowerCase();
+      for (const k of ["neighbourhood", "quarter", "suburb", "hamlet"]) {
+        const v = (a[k] || "").trim();
+        if (v && v.toLowerCase() !== cityName) return v;
+      }
+      return null;
+    } catch (err) {
+      console.error("[geocode] openstreetmap lookup failed:", err?.message);
+      return null;
+    }
+  };
+  const p = osmQueue.then(run, run);
+  osmQueue = p.catch(() => null);
+  return p;
+}
+
+function kmBetween(aLat, aLng, bLat, bLng) {
+  const R = 6371;
+  const dLat = ((bLat - aLat) * Math.PI) / 180;
+  const dLng = ((bLng - aLng) * Math.PI) / 180;
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((aLat * Math.PI) / 180) *
+      Math.cos((bLat * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+// Places API (New) text search, Pro fields only (name, types, location):
+// 5,000 free searches a month.
+async function googleNearestNeighborhood(lat, lng, city, key) {
+  try {
+    const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": key,
+        "X-Goog-FieldMask": "places.displayName,places.types,places.location",
+      },
+      body: JSON.stringify({
+        textQuery: "neighborhoods in " + city + ", CA",
+        pageSize: 20,
+        locationBias: {
+          circle: { center: { latitude: lat, longitude: lng }, radius: 6000 },
+        },
+      }),
+    });
+    const d = await res.json();
+    const cityName = city.trim().toLowerCase();
+    let best = null;
+    for (const p of d.places || []) {
+      const types = p.types || [];
+      if (!types.some((t) => t === "neighborhood" || t.startsWith("sublocality"))) continue;
+      const n = (p.displayName?.text || "").trim();
+      if (!n || n.toLowerCase() === cityName) continue;
+      if (!p.location) continue;
+      const km = kmBetween(lat, lng, p.location.latitude, p.location.longitude);
+      if (km <= 4 && (!best || km < best.km)) best = { n, km };
+    }
+    return best ? best.n : null;
+  } catch (err) {
+    console.error("[geocode] google neighborhood search failed:", err?.message);
+    return null;
   }
 }

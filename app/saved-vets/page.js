@@ -381,7 +381,7 @@ export default function SavedVets() {
                 const dental = vp.find(
                   (p) => p.services?.name === "Dental Cleaning" && p.price_low,
                 );
-                const location = [vet.neighborhood, vet.city]
+                const location = [vet.neighborhood && vet.neighborhood.trim().toLowerCase() !== (vet.city || "").trim().toLowerCase() ? vet.neighborhood : null, vet.city]
                   .filter(Boolean)
                   .join(" · ");
                 const isRemoving = removingId === vet.id;

@@ -374,9 +374,9 @@ function planRows(vet) {
   yes
     .filter((p) => !PAYMENT_PLANS.includes(p))
     .forEach((plan) => rows.push({ plan, ok: true }));
-  no
-    .filter((p) => !PAYMENT_PLANS.includes(p))
-    .forEach((plan) => rows.push({ plan, ok: false }));
+  no.filter((p) => !PAYMENT_PLANS.includes(p)).forEach((plan) =>
+    rows.push({ plan, ok: false }),
+  );
   return rows;
 }
 
@@ -464,6 +464,29 @@ function hasText(html) {
       .replace(/&nbsp;/g, " ")
       .trim().length > 0
   );
+}
+
+// The closing line every clinic note ends with gets its own paragraph. Notes
+// edited in Admin are already split into <p> paragraphs; a note that arrives
+// as plain text from the call-sheet sync is one run-on block, so split the
+// closing line off here too. Line breaks in plain text become paragraphs.
+const NOTE_CLOSING =
+  "Prices are estimates provided by the clinic and can vary by pet, so we recommend confirming with the clinic before you book.";
+function clinicNoteHtml(note) {
+  const s = String(note || "").trim();
+  if (/<[a-z][^>]*>/i.test(s)) return s;
+  const paras = [];
+  let body = s;
+  if (body.endsWith(NOTE_CLOSING)) {
+    body = body.slice(0, -NOTE_CLOSING.length).trim();
+  }
+  body
+    .split(/\n+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .forEach((x) => paras.push(x));
+  if (s.endsWith(NOTE_CLOSING)) paras.push(NOTE_CLOSING);
+  return paras.map((x) => `<p>${x}</p>`).join("");
 }
 
 // Turns the raw vet_prices rows into what the page shows. Pulled out of the
@@ -1133,7 +1156,7 @@ export default function VetPage() {
     );
 
   const hoursLines = parseHours(vet?.hours || "");
-  const locationLine = [vet?.neighborhood, vet?.city]
+  const locationLine = [vet?.neighborhood && vet?.neighborhood.trim().toLowerCase() !== (vet?.city || "").trim().toLowerCase() ? vet?.neighborhood : null, vet?.city]
     .filter(Boolean)
     .join(" · ");
 
@@ -1223,7 +1246,14 @@ export default function VetPage() {
            the whole list rather than the price it happens to follow. */
         .vs-clinicnote{margin:0 0 18px;padding:0 0 20px;background:var(--color-white);border-radius:10px;}
         .vs-clinicnote-h{margin:0 0 6px;font-size:11px;font-weight:700;letter-spacing:0.10em;text-transform:uppercase;color:${C.muted};}
-        .vs-clinicnote-body{margin:0;font-size:15px;font-weight:500;color:${C.navyDark};line-height:1.6;max-width:70ch;}
+        .vs-clinicnote-body {
+          margin:0;
+          font-size:15px;
+          font-weight:500;
+          color:${C.navyDark};
+          line-height:1.6;
+          // max-width:80ch;
+        }
         /* The note is rich text from Admin, so its paragraphs are real <p>
            elements — they need the size set explicitly to be targetable. */
         .vs-clinicnote-body p{margin:0 0 8px;font-size:15px;line-height:1.6;}
@@ -1246,7 +1276,6 @@ export default function VetPage() {
            tint: the rows have no horizontal padding of their own, so a
            background would need negative margins and would fight the dividers. */
         .vs-petmatch-tag{display:inline-flex;align-items:center;margin:8px 0 0;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:700;line-height:initial;background:#fef8ec;color:#8b6914;border:var(--pill-border-w,2px) solid rgba(139,105,20,0.22);white-space:nowrap;}
-        .vs-fewprice{margin:16px 0 0;padding:12px 14px;background:${C.cream};border-radius:10px;font-size:14px;font-weight:500;color:${C.muted};line-height:1.6;}
         .vs-check-link{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 20px;height:42px;border-radius:12px;border:2px solid ${C.terracotta};background:var(--color-white);color:${C.terracotta700};font-size:15px;font-weight:700;text-decoration:none;font-family:var(--font-urbanist,'Urbanist',sans-serif);transition:background 0.2s,color 0.2s;}
         @media (hover: hover) { .vs-check-link:hover {background:${C.terracotta700};color:var(--color-white);} }
         .toaster-create-btn{display:block;padding:14px;background:${C.terracotta600};color:var(--color-white);border:2px solid ${C.terracotta600};border-radius:12px;font-size:15px;font-weight:700;text-decoration:none;text-align:center;transition:background 0.18s,color 0.18s;}
@@ -1409,7 +1438,11 @@ export default function VetPage() {
               page has none, so its headline sat about 30px higher than theirs.
               An invisible label of the same size keeps the headline on the
               same line as every other page, at every screen size. */}
-          <p className="hb-eyebrow" aria-hidden="true" style={{ visibility: "hidden" }}>
+          <p
+            className="hb-eyebrow"
+            aria-hidden="true"
+            style={{ visibility: "hidden" }}
+          >
             &nbsp;
           </p>
           <h1
@@ -1423,11 +1456,25 @@ export default function VetPage() {
               {locationLine}
             </p>
           )}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              flexWrap: "wrap",
+            }}
+          >
             {(typeof vet.vet_type === "string"
-              ? vet.vet_type.replace(/[\[\]"']/g, "").split(",").map((t) => t.trim())
+              ? vet.vet_type
+                  .replace(/[\[\]"']/g, "")
+                  .split(",")
+                  .map((t) => t.trim())
               : Array.isArray(vet.vet_type)
-                ? vet.vet_type.map((t) => String(t).replace(/[\[\]"']/g, "").trim())
+                ? vet.vet_type.map((t) =>
+                    String(t)
+                      .replace(/[\[\]"']/g, "")
+                      .trim(),
+                  )
                 : []
             )
               .filter(Boolean)
@@ -1450,157 +1497,157 @@ export default function VetPage() {
           </div>
         </HeroBanner>
       ) : (
-      <div className="vet-header">
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            zIndex: 0,
-            backgroundImage: MAZE_BG,
-            backgroundSize: "80px 80px",
-            backgroundRepeat: "repeat",
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            zIndex: 1,
-            background:
-              "radial-gradient(ellipse 72% 80% at 50% 50%, rgb(var(--color-navy-dark-rgb) / 0.2) 0%, rgb(var(--color-navy-deeper-rgb) / 0.78) 100%)",
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            zIndex: 1,
-            background:
-              "linear-gradient(to right, rgb(var(--color-navy-deeper-rgb) / 0.68) 0%, transparent 28%, transparent 72%, rgb(var(--color-navy-deeper-rgb) / 0.68) 100%)",
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            zIndex: 1,
-            background:
-              "linear-gradient(to bottom, rgb(var(--color-navy-deeper-rgb) / 0.55) 0%, transparent 30%)",
-          }}
-        />
-        {/* HIW/Contact style dark vignette — no gold */}
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            pointerEvents: "none",
-            zIndex: 2,
-            background:
-              "radial-gradient(ellipse 75% 85% at 50% 50%, rgb(var(--color-navy-mid-rgb) / 0.5) 0%, rgb(var(--color-navy-dark-rgb) / 0) 45%, rgb(var(--color-navy-deeper-rgb) / 0.6) 80%, rgb(var(--color-navy-deeper-rgb) / 0.85) 100%)",
-          }}
-        />
+        <div className="vet-header">
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              zIndex: 0,
+              backgroundImage: MAZE_BG,
+              backgroundSize: "80px 80px",
+              backgroundRepeat: "repeat",
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              zIndex: 1,
+              background:
+                "radial-gradient(ellipse 72% 80% at 50% 50%, rgb(var(--color-navy-dark-rgb) / 0.2) 0%, rgb(var(--color-navy-deeper-rgb) / 0.78) 100%)",
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              zIndex: 1,
+              background:
+                "linear-gradient(to right, rgb(var(--color-navy-deeper-rgb) / 0.68) 0%, transparent 28%, transparent 72%, rgb(var(--color-navy-deeper-rgb) / 0.68) 100%)",
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              zIndex: 1,
+              background:
+                "linear-gradient(to bottom, rgb(var(--color-navy-deeper-rgb) / 0.55) 0%, transparent 30%)",
+            }}
+          />
+          {/* HIW/Contact style dark vignette — no gold */}
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              zIndex: 2,
+              background:
+                "radial-gradient(ellipse 75% 85% at 50% 50%, rgb(var(--color-navy-mid-rgb) / 0.5) 0%, rgb(var(--color-navy-dark-rgb) / 0) 45%, rgb(var(--color-navy-deeper-rgb) / 0.6) 80%, rgb(var(--color-navy-deeper-rgb) / 0.85) 100%)",
+            }}
+          />
 
-        <div
-          className="pp-container"
-          style={{ position: "relative", zIndex: 3 }}
-        >
-          {/* Same 900px measure as the body below, so the page keeps one
+          <div
+            className="pp-container"
+            style={{ position: "relative", zIndex: 3 }}
+          >
+            {/* Same 900px measure as the body below, so the page keeps one
              content edge at every width. Without it the hero title sits at
              24px while the content card starts at 62px (1024) or 190px
              (1280). */}
-          <div className="pp-container-text">
-            <div style={{ height: "31px" }} />
-            <h1
-              style={{
-                margin: "0 0 10px",
-                fontSize: "clamp(30px,5.5vw,56px)",
-                fontWeight: "800",
-                color: "var(--color-white)",
-                fontFamily: "var(--font-urbanist,'Urbanist',sans-serif)",
-                letterSpacing: "-0.025em",
-                lineHeight: "1.05",
-                overflowWrap: "break-word",
-                wordBreak: "break-word",
-              }}
-            >
-              {vet.name}
-            </h1>
-            {locationLine && (
-              <p
+            <div className="pp-container-text">
+              <div style={{ height: "31px" }} />
+              <h1
                 style={{
-                  margin: "0 0 16px",
-                  fontSize: "17px",
-                  fontWeight: 500,
-                  color: "rgb(var(--color-white-rgb) / 0.6)",
+                  margin: "0 0 10px",
+                  fontSize: "clamp(30px,5.5vw,56px)",
+                  fontWeight: "800",
+                  color: "var(--color-white)",
+                  fontFamily: "var(--font-urbanist,'Urbanist',sans-serif)",
+                  letterSpacing: "-0.025em",
+                  lineHeight: "1.05",
                   overflowWrap: "break-word",
+                  wordBreak: "break-word",
                 }}
               >
-                {locationLine}
-              </p>
-            )}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                flexWrap: "wrap",
-              }}
-            >
-              {(typeof vet.vet_type === "string"
-                ? vet.vet_type
-                    .replace(/[\[\]"']/g, "")
-                    .split(",")
-                    .map((t) => t.trim())
-                : Array.isArray(vet.vet_type)
-                  ? vet.vet_type.map((t) =>
-                      String(t)
-                        .replace(/[\[\]"']/g, "")
-                        .trim(),
-                    )
-                  : []
-              )
-                .filter(Boolean)
-                .map((t) => (
+                {vet.name}
+              </h1>
+              {locationLine && (
+                <p
+                  style={{
+                    margin: "0 0 16px",
+                    fontSize: "17px",
+                    fontWeight: 500,
+                    color: "rgb(var(--color-white-rgb) / 0.6)",
+                    overflowWrap: "break-word",
+                  }}
+                >
+                  {locationLine}
+                </p>
+              )}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                }}
+              >
+                {(typeof vet.vet_type === "string"
+                  ? vet.vet_type
+                      .replace(/[\[\]"']/g, "")
+                      .split(",")
+                      .map((t) => t.trim())
+                  : Array.isArray(vet.vet_type)
+                    ? vet.vet_type.map((t) =>
+                        String(t)
+                          .replace(/[\[\]"']/g, "")
+                          .trim(),
+                      )
+                    : []
+                )
+                  .filter(Boolean)
+                  .map((t) => (
+                    <span
+                      key={t}
+                      style={{
+                        fontSize: "13px",
+                        fontWeight: "700",
+                        background: "rgb(var(--color-gold-rgb) / 0.16)",
+                        color: C.gold,
+                        padding: "4px 11px",
+                        borderRadius: "20px",
+                        border: "2px solid rgb(var(--color-gold-rgb) / 0.28)",
+                      }}
+                    >
+                      {t}
+                    </span>
+                  ))}
+                {vet.ownership && (
                   <span
-                    key={t}
                     style={{
                       fontSize: "13px",
                       fontWeight: "700",
-                      background: "rgb(var(--color-gold-rgb) / 0.16)",
-                      color: C.gold,
+                      background: "rgb(var(--color-white-rgb) / 0.07)",
+                      color: "rgb(var(--color-white-rgb) / 0.5)",
                       padding: "4px 11px",
                       borderRadius: "20px",
-                      border: "2px solid rgb(var(--color-gold-rgb) / 0.28)",
+                      border: "2px solid rgb(var(--color-white-rgb) / 0.12)",
                     }}
                   >
-                    {t}
+                    {vet.ownership?.startsWith("Other:")
+                      ? vet.ownership.replace("Other: ", "")
+                      : vet.ownership}
                   </span>
-                ))}
-              {vet.ownership && (
-                <span
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: "700",
-                    background: "rgb(var(--color-white-rgb) / 0.07)",
-                    color: "rgb(var(--color-white-rgb) / 0.5)",
-                    padding: "4px 11px",
-                    borderRadius: "20px",
-                    border: "2px solid rgb(var(--color-white-rgb) / 0.12)",
-                  }}
-                >
-                  {vet.ownership?.startsWith("Other:")
-                    ? vet.ownership.replace("Other: ", "")
-                    : vet.ownership}
-                </span>
-              )}
+                )}
+              </div>
             </div>
           </div>
         </div>
-      </div>
       )}
 
       {/* ── CONTENT ── */}
@@ -2309,8 +2356,7 @@ export default function VetPage() {
                           the page accounting for it. */}
                       {matchablePets.length === 1 && activePet && (
                         <p className="vs-petmatch-single">
-                          Showing prices for{" "}
-                          <strong>{activePet.name}</strong>
+                          Showing prices for <strong>{activePet.name}</strong>
                         </p>
                       )}
                       {matchablePets.length > 1 && (
@@ -2396,7 +2442,7 @@ export default function VetPage() {
                           <div
                             className="vs-clinicnote-body"
                             dangerouslySetInnerHTML={{
-                              __html: vet.pricing_note,
+                              __html: clinicNoteHtml(vet.pricing_note),
                             }}
                           />
                         </div>
@@ -2407,7 +2453,9 @@ export default function VetPage() {
                           only half of what they need to plan for. */}
                       {hasText(vet.deposit_policy) && (
                         <div className="vs-clinicnote">
-                          <p className="vs-clinicnote-h">Payment &amp; deposits</p>
+                          <p className="vs-clinicnote-h">
+                            Payment &amp; deposits
+                          </p>
                           <div
                             className="vs-clinicnote-body"
                             dangerouslySetInnerHTML={{
@@ -2699,15 +2747,6 @@ export default function VetPage() {
                             })}
                           </div>
                         ))
-                      )}
-                      {pricedRows.length > 0 && pricedRows.length <= 3 && (
-                        // A clinic with one or two prices looks like a clinic
-                        // we know little about. Saying why is better than
-                        // letting the gap speak for itself.
-                        <p className="vs-fewprice">
-                          These are the prices we have for this clinic so far.
-                          Ask them for an estimate on anything not listed.
-                        </p>
                       )}
                     </div>
                   </div>
