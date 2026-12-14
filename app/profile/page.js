@@ -1349,7 +1349,7 @@ export default function ProfilePage() {
                       }
                     }}
                   >
-                    {showInlineSubmit ? "Close form" : "Submit a vet price"}
+                    {showInlineSubmit ? "Close form" : "Add a vet bill"}
                   </button>
                 )}
                 {!priceSubmitted && <span className="pp-utility-sep">·</span>}

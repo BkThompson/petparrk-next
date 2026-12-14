@@ -14,6 +14,8 @@ import {
 import { Heart, Check, X, ArrowRight, Lock } from "lucide-react";
 import HeroBanner from "../components/HeroBanner";
 import { heroArt } from "../lib/heroArt";
+import { fetchPriceDirectory } from "../lib/priceClient";
+import { authHref } from "../lib/signupSource";
 
 function formatPrice(low, high, type) {
   if (!low) return null;
@@ -381,6 +383,10 @@ export default function Home() {
   const [session, setSession] = useState(undefined);
   const [vets, setVets] = useState([]);
   const [prices, setPrices] = useState({});
+  // Clinics holding any price, and each clinic's newest price date. prices[]
+  // only carries the four card chips now (see /api/prices).
+  const [pricedIds, setPricedIds] = useState(new Set());
+  const [newestPrice, setNewestPrice] = useState({});
   const [loading, setLoading] = useState(true);
   const [savedVetIds, setSavedVetIds] = useState(new Set());
   const [animatingId, setAnimatingId] = useState(null);
@@ -461,23 +467,39 @@ export default function Home() {
     }
     let cancelled = false;
     async function fetchPrices() {
-      const { data: priceData } = await supabase
-        .from("vet_prices")
-        .select("*, services(name)");
+      // From /api/prices, not the vet_prices table. This used to download
+      // every price row (select *, including internal notes) to show four
+      // cards. The server now sends one entry per active clinic with its
+      // card chips: cheapest Exam, Dental, Spay and Neuter, contested prices
+      // left out.
+      const res = await fetchPriceDirectory();
       if (cancelled) return;
       const priceMap = {};
-      priceData?.forEach((p) => {
-        if (!priceMap[p.vet_id]) priceMap[p.vet_id] = [];
-        priceMap[p.vet_id].push(p);
-      });
+      const priced = new Set();
+      const newest = {};
+      if (res.ok && res.vets) {
+        for (const [id, v] of Object.entries(res.vets)) {
+          const vetId = Number(id);
+          priceMap[vetId] = v.rows || [];
+          if (v.priced) priced.add(vetId);
+          if (v.newest) newest[vetId] = v.newest;
+        }
+      } else if (res.status !== 401) {
+        console.error("price directory failed:", res.status, res.error);
+      }
       setPrices(priceMap);
+      setPricedIds(priced);
+      setNewestPrice(newest);
       setLoading(false);
     }
     fetchPrices();
     return () => {
       cancelled = true;
     };
-  }, [session]);
+    // Keyed on the account, not the session object: a token refresh hands
+    // back a new object and would re-download every price.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session === undefined ? undefined : (session?.user?.id ?? null)]);
 
   useEffect(() => {
     if (!session) return;
@@ -494,7 +516,7 @@ export default function Home() {
     e.preventDefault();
     e.stopPropagation();
     if (!session) {
-      router.push("/auth");
+      router.push(authHref({ from: "home-save" }));
       return;
     }
     setAnimatingId(vetId);
@@ -524,7 +546,7 @@ export default function Home() {
     // in state to filter on, so this emptied the entire section and the page
     // said "No vets to show yet". Show the nearest four and let the gate below
     // cover the numbers.
-    .filter((v) => (session ? prices[v.id]?.some((p) => p.price_low) : true))
+    .filter((v) => (session ? pricedIds.has(v.id) : true))
     .sort((a, b) => {
       if (userCoords) {
         const aC = getVetCoords(a),
@@ -987,13 +1009,10 @@ export default function Home() {
                 // correctly; the homepage didn't. Noon is appended because
                 // last_verified is a date-only column and parsing it as
                 // midnight UTC shifts it back a day in a US timezone.
-                const priceDates = vetPrices
-                  .filter((p) => p.created_at)
-                  .map((p) => new Date(p.created_at).getTime());
                 const lu = vet.last_verified
                   ? new Date(vet.last_verified + "T12:00:00")
-                  : priceDates.length > 0
-                    ? new Date(Math.max(...priceDates))
+                  : newestPrice[vet.id]
+                    ? new Date(newestPrice[vet.id])
                     : null;
                 const isSaved = savedVetIds.has(vet.id),
                   isAnim = animatingId === vet.id;
@@ -1100,7 +1119,14 @@ export default function Home() {
                       >
                         {!session && (
                           <div className="price-gate-overlay">
-                            <Link href="/auth" className="price-gate-btn">
+                            <Link
+                              href={authHref({
+                                tab: "signup",
+                                from: "home-price-gate",
+                                redirect: "/",
+                              })}
+                              className="price-gate-btn"
+                            >
                               <Lock size={13} strokeWidth={2.5} />
                               Sign up to see pricing
                             </Link>
@@ -1632,7 +1658,10 @@ export default function Home() {
                   flexWrap: "wrap",
                 }}
               >
-                <Link href="/auth?tab=signup" className="btn-primary">
+                <Link
+                  href="/auth?tab=signup&from=home-bottom-cta"
+                  className="btn-primary"
+                >
                   Create free account
                 </Link>
                 <Link href="/auth" className="btn-outline-dark">

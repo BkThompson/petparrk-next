@@ -53,7 +53,7 @@ const REASONS = [
   {
     icon: PawPrint,
     label: "Submit a price",
-    body: "Visited a vet recently? Help the community by submitting what you paid from that vet's profile page.",
+    body: "Have a vet bill from the past year? Open that clinic's page and upload a photo of the receipt. We read the prices for you, and you check them before anything is sent.",
   },
 ];
 

@@ -25,6 +25,9 @@ import { VET_HERO_ART } from "../../../lib/palettes";
 import { useDialog, smoothScroll } from "../../../lib/a11y";
 import HeroBanner from "../../../components/HeroBanner";
 import { heroArt } from "../../../lib/heroArt";
+import { getRegion, getRegionFull } from "../../../lib/priceRegions";
+import { fetchClinicPrices, fetchPriceTeaser } from "../../../lib/priceClient";
+import { authHref } from "../../../lib/signupSource";
 
 const ACCORDION_COPY = {
   4: {
@@ -98,210 +101,8 @@ function formatVerifiedDate(d) {
 }
 
 // ── Region helper — determines which regional average to compare against ──────
-const SOCAL_CITIES = new Set([
-  "Los Angeles",
-  "Long Beach",
-  "Glendale",
-  "Pasadena",
-  "Torrance",
-  "Burbank",
-  "Inglewood",
-  "Compton",
-  "Carson",
-  "El Monte",
-  "Downey",
-  "West Covina",
-  "Pomona",
-  "Norwalk",
-  "Palmdale",
-  "Lancaster",
-  "Santa Clarita",
-  "Thousand Oaks",
-  "Simi Valley",
-  "Santa Monica",
-  "Culver City",
-  "Beverly Hills",
-  "West Hollywood",
-  "Van Nuys",
-  "Chatsworth",
-  "Encino",
-  "Reseda",
-  "North Hollywood",
-  "Woodland Hills",
-  "Tarzana",
-  "Calabasas",
-  "Malibu",
-  "Manhattan Beach",
-  "Redondo Beach",
-  "Hermosa Beach",
-  "El Segundo",
-  "Hawthorne",
-  "Gardena",
-  "Lomita",
-  "Whittier",
-  "La Mirada",
-  "Cerritos",
-  "Lakewood",
-  "Signal Hill",
-  "Bellflower",
-  "Paramount",
-  "Lynwood",
-  "South Gate",
-  "Huntington Park",
-  "Maywood",
-  "Bell",
-  "Commerce",
-  "Montebello",
-  "Pico Rivera",
-  "La Puente",
-  "Azusa",
-  "Covina",
-  "Glendora",
-  "San Dimas",
-  "La Verne",
-  "Claremont",
-  "Upland",
-  "Monrovia",
-  "Arcadia",
-  "Temple City",
-  "San Gabriel",
-  "Rosemead",
-  "Alhambra",
-  "Monterey Park",
-  "Altadena",
-  "Anaheim",
-  "Santa Ana",
-  "Irvine",
-  "Garden Grove",
-  "Huntington Beach",
-  "Fullerton",
-  "Orange",
-  "Costa Mesa",
-  "Mission Viejo",
-  "Westminster",
-  "Newport Beach",
-  "Buena Park",
-  "Lake Forest",
-  "Tustin",
-  "Yorba Linda",
-  "San Clemente",
-  "Laguna Niguel",
-  "Laguna Beach",
-  "Dana Point",
-  "San Juan Capistrano",
-  "Aliso Viejo",
-  "Rancho Santa Margarita",
-  "Brea",
-  "Placentia",
-  "La Habra",
-  "Cypress",
-  "Los Alamitos",
-  "Seal Beach",
-  "Fountain Valley",
-  "Stanton",
-  "San Diego",
-  "Chula Vista",
-  "Oceanside",
-  "Escondido",
-  "Carlsbad",
-  "El Cajon",
-  "Vista",
-  "San Marcos",
-  "Encinitas",
-  "National City",
-  "La Mesa",
-  "Santee",
-  "Spring Valley",
-  "Poway",
-  "Lemon Grove",
-  "Coronado",
-  "Del Mar",
-  "Solana Beach",
-  "La Jolla",
-  "San Bernardino",
-  "Riverside",
-  "Fontana",
-  "Moreno Valley",
-  "Ontario",
-  "Rancho Cucamonga",
-  "Corona",
-  "Victorville",
-  "Rialto",
-  "Murrieta",
-  "Temecula",
-  "Hesperia",
-  "Chino",
-  "Chino Hills",
-  "Redlands",
-  "Highland",
-  "Colton",
-  "Loma Linda",
-  "Yucaipa",
-  "Perris",
-  "Hemet",
-  "Lake Elsinore",
-  "Menifee",
-  "Wildomar",
-  "Norco",
-  "Eastvale",
-  "Jurupa Valley",
-  "Oxnard",
-  "Ventura",
-  "Camarillo",
-  "Santa Barbara",
-  "Goleta",
-  "Lompoc",
-  "Santa Maria",
-  "Palm Springs",
-  "Palm Desert",
-  "Cathedral City",
-  "Indio",
-  "Coachella",
-  "Apple Valley",
-  "Barstow",
-]);
-
-const CENTRAL_CA_CITIES = new Set([
-  "Fresno",
-  "Clovis",
-  "Bakersfield",
-  "Stockton",
-  "Modesto",
-  "Turlock",
-  "Merced",
-  "Visalia",
-  "Tulare",
-  "Hanford",
-  "Porterville",
-  "Madera",
-  "Dinuba",
-  "Selma",
-  "Lodi",
-  "Tracy",
-  "Manteca",
-  "Ripon",
-  "Atwater",
-  "Los Banos",
-  "Chico",
-  "Redding",
-  "Red Bluff",
-  "Yuba City",
-  "Marysville",
-]);
-
-function getRegion(city) {
-  if (!city) return "California";
-  if (SOCAL_CITIES.has(city)) return "SoCal";
-  if (CENTRAL_CA_CITIES.has(city)) return "Central CA";
-  return "NorCal";
-}
-
-function getRegionFull(city) {
-  if (!city) return "California";
-  if (SOCAL_CITIES.has(city)) return "Southern California";
-  if (CENTRAL_CA_CITIES.has(city)) return "Central California";
-  return "Northern California";
-}
+// SOCAL_CITIES, CENTRAL_CA_CITIES, getRegion and getRegionFull live in
+// lib/priceRegions.js, shared with /api/prices.
 function parseHours(s) {
   if (!s) return [];
   // First try splitting by newline — handles multi-day formats
@@ -736,7 +537,16 @@ export default function VetPage() {
   const [prices, setPrices] = useState([]);
   const [reviewServices, setReviewServices] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [allPrices, setAllPrices] = useState([]);
+  // Regional average per service name, for the comparison chart. Worked out
+  // on the server now (/api/prices); the page used to download the whole
+  // price table to compute it.
+  const [regionAvg, setRegionAvg] = useState({});
+  // Signed out: how many services this clinic has prices for, their names
+  // and the newest date. No numbers. null until it arrives.
+  const [teaser, setTeaser] = useState(null);
+  // Why prices were refused, if they were: "limit" (too many clinics in a
+  // short time) or "suspended" (account suspended or banned in Admin).
+  const [priceBlock, setPriceBlock] = useState(null);
   const [expandedRows, setExpandedRows] = useState({});
   const [showPricingModal, setShowPricingModal] = useState(false);
   const pricingDialogRef = useDialog(showPricingModal, () =>
@@ -866,31 +676,46 @@ export default function VetPage() {
     if (!session) {
       setPrices([]);
       setReviewServices([]);
-      setAllPrices([]);
+      setRegionAvg({});
       setLoading(false);
-      return;
+      // What a signed-out visitor may know: that prices exist, for which
+      // services, and how recent. Fetched after the page shows, so it never
+      // holds the page up; until it lands the gate looks as it always did.
+      let cancelled = false;
+      fetchPriceTeaser(vetId).then((t) => {
+        if (!cancelled && t.ok) setTeaser(t);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
     let cancelled = false;
     async function fetchPrices() {
-      const { data: priceData } = await supabase
-        .from("vet_prices")
-        .select("*, services(id,name,category,sort_order)")
-        .eq("vet_id", vetId);
-      const { data: allPricesData } = await supabase
-        .from("vet_prices")
-        .select("*, services(id,name,category,sort_order), vets(city)");
+      // Through /api/prices. vet_prices is admin-only now, and this page used
+      // to read the entire table (every clinic, every column, internal notes
+      // included) just to work out the regional averages. The route returns
+      // this clinic's rows with public columns only, plus the averages for
+      // its region, and counts the clinic against the account's daily limit.
+      const res = await fetchClinicPrices(vetId);
       if (cancelled) return;
-      const { clean, reviewServiceNames } = derivePrices(priceData || []);
+      if (res.status === 429) setPriceBlock("limit");
+      else if (res.status === 403) setPriceBlock("suspended");
+      else if (!res.ok)
+        console.error("clinic prices failed:", res.status, res.error);
+      const { clean, reviewServiceNames } = derivePrices(res.rows || []);
       setPrices(clean);
       setReviewServices(reviewServiceNames);
-      setAllPrices(allPricesData || []);
+      setRegionAvg(res.regionAvg || {});
       setLoading(false);
     }
     fetchPrices();
     return () => {
       cancelled = true;
     };
-  }, [session, vetId]);
+    // Keyed on the account, not the session object, which changes on every
+    // token refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session === undefined ? undefined : (session?.user?.id ?? null), vetId]);
 
   // Prices change in Admin while this page is already open — a note gets
   // added, a number gets corrected — and the fetch above only ever runs once
@@ -919,12 +744,12 @@ export default function VetPage() {
         .eq("slug", slug)
         .single();
       if (!vetData) return;
-      const { data: priceData } = await supabase
-        .from("vet_prices")
-        .select("*, services(id,name,category,sort_order)")
-        .eq("vet_id", vetData.id);
+      // Averages aren't refetched: they barely move between visits. Opening
+      // the same clinic again doesn't count against the daily limit.
+      const res = await fetchClinicPrices(vetData.id, { averages: false });
       setVet(vetData);
-      const { clean, reviewServiceNames } = derivePrices(priceData || []);
+      if (!res.ok) return;
+      const { clean, reviewServiceNames } = derivePrices(res.rows || []);
       setPrices(clean);
       setReviewServices(reviewServiceNames);
     }
@@ -969,7 +794,7 @@ export default function VetPage() {
 
   async function toggleSave() {
     if (!session) {
-      router.push("/auth");
+      router.push(authHref({ from: "vet-save" }));
       return;
     }
     setSaveAnimating(true);
@@ -1024,18 +849,16 @@ export default function VetPage() {
   const visibleChartPrices = chartSourcePrices.filter((price) => {
     if (price.price_type === "starting") return false;
     const vp = price.price_low || price.price_paid;
-    const vetRegion = getRegion(vet?.city);
-    const all = allPrices.filter(
-      (p) =>
-        p.services?.name === price.services?.name &&
-        p.price_low &&
-        p.services?.id !== 8 &&
-        p.price_type !== "starting" &&
-        getRegion(p.vets?.city) === vetRegion,
-    );
-    return vp && all.length > 0;
+    // regionAvg already leaves out service 8 and "starting at" prices, and
+    // counts each clinic once (see buildRegionAverages in lib/priceAccess).
+    return vp && regionAvg[price.services?.name] != null;
   });
   const pricedRows = prices.filter((p) => p.price_low !== null);
+  // Signed out, blur the list only when there is something behind it. Until
+  // the teaser answers we don't know, so keep the gate as it always looked;
+  // a clinic with no prices then gets the honest "No prices yet" card rather
+  // than a blurred list implying numbers we don't have.
+  const showGate = !session && (teaser ? teaser.count > 0 : true);
 
   // Grouped for reading, not in whatever order they came back. Order comes
   // from services.sort_order in the database, so Susan can reorganise without
@@ -1156,7 +979,14 @@ export default function VetPage() {
     );
 
   const hoursLines = parseHours(vet?.hours || "");
-  const locationLine = [vet?.neighborhood && vet?.neighborhood.trim().toLowerCase() !== (vet?.city || "").trim().toLowerCase() ? vet?.neighborhood : null, vet?.city]
+  const locationLine = [
+    vet?.neighborhood &&
+    vet?.neighborhood.trim().toLowerCase() !==
+      (vet?.city || "").trim().toLowerCase()
+      ? vet?.neighborhood
+      : null,
+    vet?.city,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -1209,6 +1039,9 @@ export default function VetPage() {
         @media (hover: hover) { .submit-cta-btn:hover {background:var(--color-white);color:${C.terracotta700};} }
         /* No prices yet, and the near-empty case. Tiled icon on the page's
            own cream, copy that says why rather than just what. */
+        .vs-teaser{margin:0 0 12px;font-size:15px;font-weight:500;color:${C.slate};line-height:1.5;}
+        .vs-teaser strong{display:block;color:${C.navyDark};font-weight:700;}
+        .vs-teaser-date{display:block;}
         .vs-noprice{text-align:center;padding:28px 20px 32px;max-width:460px;margin:0 auto;}
         .vs-noprice-title{margin:0 0 8px;font-size:18px;font-weight:800;color:${C.navyDark};line-height:1.35;}
         .vs-noprice-body{margin:0;font-size:15px;font-weight:500;color:${C.muted};line-height:1.6;}
@@ -1252,7 +1085,7 @@ export default function VetPage() {
           font-weight:500;
           color:${C.navyDark};
           line-height:1.6;
-          // max-width:80ch;
+          max-width:85ch;
         }
         /* The note is rich text from Admin, so its paragraphs are real <p>
            elements — they need the size set explicitly to be targetable. */
@@ -1319,6 +1152,7 @@ export default function VetPage() {
         .info-div-right{padding:0 20px;}
         /* Mobile-only divider — shown only when stacked */
         .info-mob-div{display:none;height:1px;background:${C.border};margin:0 20px;}
+        .vs-call-col{padding-bottom:20px!important;}
 
         @media(max-width:768px){
           /* Back to an even split. Hours switches to its single-column list at
@@ -1354,6 +1188,8 @@ export default function VetPage() {
            640–768 band where the columns are narrower. */
         @media(max-width:640px){
           .info-2col{grid-template-columns:1fr;}
+          /* Stacked: the divider under Call does the spacing; Details follows. */
+          .vs-call-col{padding-bottom:0!important;}
           .v-div{display:none;}
           .info-div-row{grid-template-columns:1fr;}
           .info-div-right{display:none;}
@@ -1836,8 +1672,13 @@ export default function VetPage() {
 
               {/* Row 2 */}
               <div className="info-2col">
-                {/* Call + Website */}
-                <div style={{ padding: "20px 20px 0", position: "relative" }}>
+                {/* Call + Website. vs-call-col restores the bottom padding
+                    beside Details: when a clinic has no details, this is the
+                    taller column and the card ended flush under the phone. */}
+                <div
+                  className="vs-call-col"
+                  style={{ padding: "20px 20px 0", position: "relative" }}
+                >
                   <div className="v-div" />
                   <InfoLabel>Call</InfoLabel>
                   {vet.phone && (
@@ -1976,7 +1817,14 @@ export default function VetPage() {
                 <div className={`price-gate-wrap${!session ? " gated" : ""}`}>
                   {!session && (
                     <div className="price-gate-overlay">
-                      <Link href="/auth" className="price-gate-btn">
+                      <Link
+                        href={authHref({
+                          tab: "signup",
+                          from: "vet-compare-gate",
+                          redirect: `/vet/${slug}`,
+                        })}
+                        className="price-gate-btn"
+                      >
                         <Lock size={14} strokeWidth={2.5} />
                         Sign up to see pricing
                       </Link>
@@ -2000,29 +1848,12 @@ export default function VetPage() {
                         if (price.price_type === "starting") return null;
                         const serviceName = price.services?.name;
                         const vetPrice = price.price_low || price.price_paid;
+                        // Worked out on the server, one row per clinic (its
+                        // cheapest band) so a clinic quoting five weight
+                        // bands still counts once. See buildRegionAverages.
+                        const avg = regionAvg[serviceName] ?? null;
+                        // Short region name for the bar label ("NorCal avg").
                         const vetRegion = getRegion(vet?.city);
-                        // One row per clinic before averaging. A clinic with
-                        // five weight bands would otherwise be counted five
-                        // times and drag the regional average towards
-                        // whichever clinics happen to quote by size.
-                        const allForSvc = lowestBy(
-                          allPrices.filter(
-                            (p) =>
-                              p.services?.name === serviceName &&
-                              p.price_low &&
-                              p.services?.id !== 8 &&
-                              p.price_type !== "starting" &&
-                              getRegion(p.vets?.city) === vetRegion,
-                          ),
-                          (p) => p.vet_id ?? p.pending_vet_id ?? p.id,
-                        );
-                        const avg =
-                          allForSvc.length > 0
-                            ? Math.round(
-                                allForSvc.reduce((s, p) => s + p.price_low, 0) /
-                                  allForSvc.length,
-                              )
-                            : null;
                         if (!vetPrice || !avg) return null;
                         const isEqual = vetPrice === avg;
                         const isCheaper = vetPrice < avg;
@@ -2324,10 +2155,40 @@ export default function VetPage() {
                       stopped rendering entirely — the page fell through to
                       "No prices yet for this clinic" with no way to sign up
                       from it. */}
-                  <div className={`price-gate-wrap${!session ? " gated" : ""}`}>
-                    {!session && (
+                  {/* Signed out, the one thing shown in the clear: that
+                      this clinic has prices, for how many services, and how
+                      recently they were checked. Numbers stay behind the
+                      sign-up. Comes from /api/prices?mode=teaser, which
+                      never returns a price. */}
+                  {!session && teaser?.count > 0 && (
+                    <p className="vs-teaser">
+                      <strong>
+                        Prices for {teaser.count}{" "}
+                        {teaser.count === 1 ? "service" : "services"}
+                      </strong>
+                      {(vet.last_verified || teaser.newest) && (
+                        <span className="vs-teaser-date">
+                          Last verified{" "}
+                          {formatVerifiedDate(
+                            vet.last_verified
+                              ? vet.last_verified + "T12:00:00"
+                              : teaser.newest,
+                          )}
+                        </span>
+                      )}
+                    </p>
+                  )}
+                  <div className={`price-gate-wrap${showGate ? " gated" : ""}`}>
+                    {showGate && (
                       <div className="price-gate-overlay">
-                        <Link href="/auth" className="price-gate-btn">
+                        <Link
+                          href={authHref({
+                            tab: "signup",
+                            from: "vet-price-gate",
+                            redirect: `/vet/${slug}`,
+                          })}
+                          className="price-gate-btn"
+                        >
                           <Lock size={14} strokeWidth={2.5} />
                           Sign up to see pricing
                         </Link>
@@ -2478,7 +2339,7 @@ export default function VetPage() {
                           />
                         </div>
                       )}
-                      {!session ? (
+                      {showGate ? (
                         // Signed out there is nothing in state to blur, and
                         // the card used to fall through to "No prices yet for
                         // this clinic" — a statement about a real business
@@ -2488,13 +2349,19 @@ export default function VetPage() {
                         // sign-up link above is the actual content.
                         <div className="vs-pricegroup" aria-hidden="true">
                           <p className="vs-pricegroup-h">Pricing</p>
-                          {[
-                            "Doctor Exam",
-                            "Dental Cleaning",
-                            "Spay (~40lb dog)",
-                            "Neuter (~40lb dog)",
-                            "Rabies Vaccine",
-                          ].map((name) => (
+                          {/* This clinic's own priced services once the
+                              teaser arrives (names only, never numbers);
+                              the generic five until then. */}
+                          {(teaser?.services?.length
+                            ? teaser.services.slice(0, 6)
+                            : [
+                                "Doctor Exam",
+                                "Dental Cleaning",
+                                "Spay (~40lb dog)",
+                                "Neuter (~40lb dog)",
+                                "Rabies Vaccine",
+                              ]
+                          ).map((name) => (
                             <div key={name}>
                               <div className="price-row">
                                 <div
@@ -2532,6 +2399,23 @@ export default function VetPage() {
                             </div>
                           ))}
                         </div>
+                      ) : priceBlock ? (
+                        // Refused by /api/prices (lib/priceAccess). Saying
+                        // "No prices yet" here would be false.
+                        <div className="vs-noprice">
+                          <p className="vs-noprice-title">
+                            {priceBlock === "limit"
+                              ? "You\u2019ve looked at a lot of clinics in a short time"
+                              : "Prices aren\u2019t available on this account"}
+                          </p>
+                          <p className="vs-noprice-body">
+                            {priceBlock === "limit"
+                              ? "Prices will be back a little later. "
+                              : ""}
+                            If you think this is a mistake, let us know through
+                            the contact page.
+                          </p>
+                        </div>
                       ) : pricedRows.length === 0 ? (
                         // A plus-sign illustration read as "add a price" — an
                         // invitation to do something, on a page where there is
@@ -2549,8 +2433,8 @@ export default function VetPage() {
                             before you go.
                           </p>
                           <p className="vs-noprice-invite">
-                            Been here recently? Adding a price from your receipt
-                            helps the next person who&rsquo;s looking.
+                            Been here in the past year? Your receipt could put
+                            the first prices on this page.
                           </p>
                         </div>
                       ) : (
@@ -2913,7 +2797,7 @@ export default function VetPage() {
                         overflowWrap: "break-word",
                       }}
                     >
-                      Visited {vet.name}?
+                      Been to {vet.name} in the past year?
                     </p>
                     <p
                       style={{
@@ -2923,7 +2807,8 @@ export default function VetPage() {
                         color: C.slate,
                       }}
                     >
-                      Help other pet owners by sharing what you paid.
+                      Upload a photo of your bill and we&rsquo;ll pull out the
+                      prices. It helps the next pet owner know what to expect.
                     </p>
                   </div>
                 </div>
@@ -2934,7 +2819,13 @@ export default function VetPage() {
                     // users to sign up instead of opening a form that would fail
                     // at the database (RLS requires auth.uid()).
                     if (!session) {
-                      router.push("/auth");
+                      router.push(
+                        authHref({
+                          tab: "signup",
+                          from: "vet-receipt-cta",
+                          redirect: `/vet/${slug}`,
+                        }),
+                      );
                       return;
                     }
                     if (showInlineSubmit) {
@@ -2954,10 +2845,10 @@ export default function VetPage() {
                   className="submit-cta-btn"
                 >
                   {!session
-                    ? "Sign up to submit a price"
+                    ? "Sign up to add your bill"
                     : showInlineSubmit
                       ? "Close form"
-                      : "Submit a vet price"}
+                      : "Add your vet bill"}
                 </button>
               </div>
             </div>

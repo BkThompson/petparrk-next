@@ -67,6 +67,8 @@ import PageLoader from "../../../components/PageLoader";
 import { C, svgHex } from "../../../lib/tokens";
 import { BANNER_PALETTE, SPECIES_CARD_GRADIENT } from "../../../lib/palettes";
 import { onActivate, useDialog, smoothScroll } from "../../../lib/a11y";
+import BioField from "../../../components/BioField";
+import { cleanBio } from "../../../lib/bioText";
 
 const SESSION_KEY = "petparrk_symptom_session";
 
@@ -1057,7 +1059,8 @@ export default function ProfilePage() {
     const payload = {
       id: session.user.id,
       full_name: profileForm.full_name,
-      bio: profileForm.bio,
+      // Tidied, not reformatted: see lib/bioText.
+      bio: cleanBio(profileForm.bio),
       zip_code: profileForm.zip_code,
       is_public: profileForm.is_public,
       show_location_public: profileForm.show_location_public,
@@ -1195,7 +1198,9 @@ export default function ProfilePage() {
     setEditingProfile(false);
     setShowAddPet(false);
     setEditingPetId(null);
-    setShowInlineSubmit(false);
+    // (A setShowInlineSubmit(false) call stood here. This page has no
+    // inline submit form, so the name was never defined and the call threw,
+    // stopping Edit profile / Edit pet / Add pet on this page.)
     setPetForm(emptyPetForm);
     setPendingPetPhoto(null);
     setMicrochipError("");
@@ -1628,6 +1633,10 @@ export default function ProfilePage() {
           font-weight: 500;
           color: rgb(var(--color-white-rgb) / 0.92);
           line-height: 1.6;
+          /* Keeps the line breaks and blank lines typed in the bio, so
+             paragraphs show as paragraphs. Long words still wrap. */
+          white-space: pre-line;
+          overflow-wrap: anywhere;
           /* Capped at 630px so the full-width bio never reaches up alongside
              the Joined/Edit column at mid widths. */
           max-width: 630px;
@@ -4522,20 +4531,10 @@ function ProfileEditForm({
           )}
         </div>
       </div>
-      <div className="field">
-        <label className="label">Bio</label>
-        <AutoGrowTextarea
-          aria-label="Bio"
-          className="input"
-          value={profileForm.bio}
-          onChange={(e) =>
-            setProfileForm({ ...profileForm, bio: e.target.value })
-          }
-          placeholder="A little about you and your pets..."
-          rows={3}
-          minHeight="84px"
-        />
-      </div>
+      <BioField
+        value={profileForm.bio}
+        onChange={(bio) => setProfileForm({ ...profileForm, bio })}
+      />
       <div className="form-grid">
         <div className="field">
           <label className="label">Zip Code</label>

@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { signupSourceLabel, savePendingSource } from "../../lib/signupSource";
 import { ArrowLeft, ArrowRight, Eye, EyeOff } from "lucide-react";
 import { GOOGLE_LOGO } from "../../lib/palettes";
 import { LogoStacked } from "../../components/Logo";
@@ -83,7 +84,15 @@ function AuthPageContent() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  // /auth/callback sends people here with ?error=auth_callback_error when a
+  // link can't be used. Usually that's a confirmation link clicked a second
+  // time, or one an email scanner (Gmail, Outlook) opened first. The account
+  // is often already confirmed, so say so instead of showing nothing.
+  const [error, setError] = useState(() =>
+    searchParams.get("error") === "auth_callback_error"
+      ? "That link has already been used or has expired. If you already confirmed your email, just sign in below. If not, sign in and we\u2019ll help you get a new link."
+      : "",
+  );
   const [successMsg, setSuccessMsg] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
@@ -100,6 +109,10 @@ function AuthPageContent() {
   // so an already-authenticated user (e.g. arriving via email confirmation)
   // never sees the sign-in form flash before being redirected.
   const [checkingSession, setCheckingSession] = useState(true);
+  // Set when sign-in fails because the email isn't confirmed yet, so the
+  // page can offer to send a fresh confirmation link to that address.
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState("");
+  const [resending, setResending] = useState(false);
   const turnstileRef = useRef(null);
   const widgetIdRef = useRef(null);
 
@@ -204,6 +217,7 @@ function AuthPageContent() {
   function reset() {
     setError("");
     setSuccessMsg("");
+    setUnconfirmedEmail("");
     setEmail("");
     setPassword("");
     setConfirmPassword("");
@@ -219,6 +233,9 @@ function AuthPageContent() {
 
   async function handleGoogleSignIn() {
     setError("");
+    // Google can be a sign-in or a sign-up; we can't tell yet. The label is
+    // only ever written to an account that turns out to be brand new.
+    savePendingSource(signupSourceLabel(searchParams));
     const callbackUrl = `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTo)}`;
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
@@ -238,8 +255,47 @@ function AuthPageContent() {
     });
     setLoading(false);
     resetCaptcha();
-    if (error) setError(error.message);
-    else router.push(redirectTo);
+    if (error) {
+      // Supabase refuses sign-in until the email is confirmed. Its own
+      // message ("Email not confirmed") doesn't say what to do next.
+      if (/not confirmed/i.test(error.message)) {
+        setUnconfirmedEmail(email);
+        setError(
+          "Your email isn\u2019t confirmed yet. Click the link in the email we sent you, or send a new one below.",
+        );
+      } else {
+        setUnconfirmedEmail("");
+        setError(error.message);
+      }
+    } else router.push(redirectTo);
+  }
+
+  async function handleResendConfirmation() {
+    if (!unconfirmedEmail) return;
+    setError("");
+    setResending(true);
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email: unconfirmedEmail,
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTo)}`,
+        captchaToken,
+      },
+    });
+    setResending(false);
+    resetCaptcha();
+    if (error) {
+      setError(
+        /rate limit|security purposes|seconds/i.test(error.message)
+          ? "A link was sent very recently. Please wait a minute, then try again."
+          : error.message,
+      );
+    } else {
+      setSuccessMsg(
+        `We sent a new confirmation link to ${unconfirmedEmail}. It can take a minute to arrive, so check your spam folder too.`,
+      );
+      setUnconfirmedEmail("");
+    }
   }
 
   async function handleSignUp(e) {
@@ -267,11 +323,14 @@ function AuthPageContent() {
       return;
     }
     setLoading(true);
-    const { error } = await supabase.auth.signUp({
+    const signupSource = signupSourceLabel(searchParams);
+    savePendingSource(signupSource);
+    const { data: signUpData, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
-        data: { full_name: fullName },
+        // signup_source rides along in case they confirm on another device.
+        data: { full_name: fullName, signup_source: signupSource },
         emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTo)}`,
         captchaToken,
       },
@@ -279,7 +338,18 @@ function AuthPageContent() {
     setLoading(false);
     resetCaptcha();
     if (error) setError(error.message);
-    else {
+    else if (
+      // Supabase doesn't reveal whether an email is taken: for an existing,
+      // confirmed account it returns "success" with no identities and sends
+      // no email. Without this check the person waits for an email that
+      // never comes.
+      Array.isArray(signUpData?.user?.identities) &&
+      signUpData.user.identities.length === 0
+    ) {
+      setError(
+        "An account with this email already exists. Sign in instead, or use \u201cForgot password\u201d if you don\u2019t remember it.",
+      );
+    } else {
       switchMode("signin");
       setSuccessMsg(
         "Account created! Check your email and click the confirmation link to get started.",
@@ -644,6 +714,32 @@ function AuthPageContent() {
               }}
             >
               {error}
+              {unconfirmedEmail && (
+                <button
+                  type="button"
+                  onClick={handleResendConfirmation}
+                  disabled={resending || (!!TURNSTILE_SITE_KEY && !captchaToken)}
+                  style={{
+                    display: "block",
+                    marginTop: "10px",
+                    padding: 0,
+                    background: "none",
+                    border: "none",
+                    color: "var(--color-error)",
+                    fontSize: "14px",
+                    fontWeight: 700,
+                    textDecoration: "underline",
+                    cursor: resending ? "default" : "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  {resending
+                    ? "Sending\u2026"
+                    : TURNSTILE_SITE_KEY && !captchaToken
+                      ? "Checking you\u2019re human\u2026"
+                      : "Send a new confirmation link"}
+                </button>
+              )}
             </div>
           )}
           {successMsg && (

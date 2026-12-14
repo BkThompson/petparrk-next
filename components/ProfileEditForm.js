@@ -30,7 +30,7 @@ import {
   WandSparkles,
   AlertTriangle,
 } from "lucide-react";
-import AutoGrowTextarea from "./AutoGrowTextarea";
+import BioField from "./BioField";
 import {
   BANNER_PALETTE,
   BANNER_LUCIDE,
@@ -230,19 +230,10 @@ export default function ProfileEditForm({
           )}
         </div>
       </div>
-      <div className="field">
-        <label className="label">Bio</label>
-        <AutoGrowTextarea aria-label="Bio"
-          className="input"
-          value={profileForm.bio}
-          onChange={(e) =>
-            setProfileForm({ ...profileForm, bio: e.target.value })
-          }
-          placeholder="A little about you and your pets..."
-          rows={3}
-          minHeight="84px"
-        />
-      </div>
+      <BioField
+        value={profileForm.bio}
+        onChange={(bio) => setProfileForm({ ...profileForm, bio })}
+      />
       <div className="form-grid">
         <div className="field">
           <label className="label">Zip Code</label>

@@ -25,6 +25,8 @@ import { VETS_HERO_ART } from "../../lib/palettes";
 import { onActivate, smoothScroll } from "../../lib/a11y";
 import HeroBanner from "../../components/HeroBanner";
 import { heroArt } from "../../lib/heroArt";
+import { fetchPriceDirectory } from "../../lib/priceClient";
+import { authHref } from "../../lib/signupSource";
 
 function formatPrice(low, high, type) {
   if (!low) return null;
@@ -44,6 +46,8 @@ function pickLowest(rows, matchFn) {
   const hits = (rows || []).filter((p) => matchFn(p) && p.price_low);
   if (hits.length === 0) return null;
   const row = hits.reduce((a, b) => (b.price_low < a.price_low ? b : a));
+  // /api/prices sends one row per chip, already marked _tiered when the
+  // clinic quotes several bands, so a single row can still be tiered.
   return hits.length > 1 ? { ...row, _tiered: true } : row;
 }
 function formatPhone(phone) {
@@ -55,13 +59,28 @@ function formatPhone(phone) {
     return `+1 (${d.slice(1, 4)}) ${d.slice(4, 7)}-${d.slice(7)}`;
   return phone;
 }
-const PRICE_RANGES = [
-  { label: "All prices", value: "all" },
-  { label: "Under $75", value: "under75" },
-  { label: "$75–$125", value: "75to125" },
-  { label: "$125+", value: "over125" },
-  { label: "No Pricing Available", value: "noprice" },
+// Exam fee filter ranges: see EXAM_FEE_RANGES.
+
+// Payment plans filter. CareCredit is its own yes/no column on vets; the
+// rest live in vets.payment_plans (an array, set in Admin). Plans offered by
+// only a handful of clinics (Sunbit, Varidi, Wisetack: 0–2 each on 13 Dec
+// 2026) are left out so the filter never finds next to nothing; "Any
+// payment plan" still counts them. A clinic with no answer recorded is
+// "not listed", never "no".
+const PAYMENT_PLAN_OPTIONS = [
+  { value: "All", label: "All" },
+  { value: "any", label: "Any payment plan" },
+  { value: "CareCredit", label: "CareCredit" },
+  { value: "Cherry", label: "Cherry" },
+  { value: "ScratchPay", label: "ScratchPay" },
 ];
+
+function vetPlans(v) {
+  const plans = Array.isArray(v.payment_plans) ? [...v.payment_plans] : [];
+  if (v.carecredit === true && !plans.includes("CareCredit"))
+    plans.push("CareCredit");
+  return plans;
+}
 
 // The names the services table actually uses for the two surgery chips below.
 // The card used to look for "Spay (~40lb dog)" and "Neuter (~40lb dog)", which
@@ -72,6 +91,69 @@ const PRICE_RANGES = [
 // accepted in case an older row survives somewhere.
 const SPAY_NAMES = ["Spay", "Spay (~40lb dog)"];
 const NEUTER_NAMES = ["Neuter", "Neuter (~40lb dog)"];
+
+// The four services a card shows a price for, each one a "Lowest ..." sort.
+const PRICE_SERVICES = {
+  exam: { label: "Exam", names: ["Doctor Exam"] },
+  dental: { label: "Dental", names: ["Dental Cleaning"] },
+  spay: { label: "Spay", names: SPAY_NAMES },
+  neuter: { label: "Neuter", names: NEUTER_NAMES },
+};
+
+const SORT_OPTIONS = [
+  {
+    group: "Price",
+    items: Object.entries(PRICE_SERVICES).map(([key, s]) => ({
+      value: `price:${key}`,
+      label: `Lowest ${s.label}`,
+    })),
+  },
+  {
+    group: "Other",
+    items: [
+      { value: "near", label: "Nearest to me" },
+      { value: "recent", label: "Recently verified" },
+      { value: "az", label: "Name (A–Z)" },
+    ],
+  },
+];
+
+function sortLabel(sortBy) {
+  if (sortBy.startsWith("price:"))
+    return `Lowest ${PRICE_SERVICES[sortBy.slice(6)]?.label || "Price"}`;
+  if (sortBy === "near") return "Nearest";
+  if (sortBy === "recent") return "Recently Verified";
+  return "Name (A–Z)";
+}
+
+// Straight-line miles between two points.
+function milesBetween(lat1, lng1, lat2, lng2) {
+  const R = 3959;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// The Exam fee filter. Always the exam price, whatever the sort: a clinic's
+// exam fee is the one price nearly every clinic lists, and the cost of
+// walking in the door. Ranges chosen with the owner on 13 Dec 2026 from the
+// spread of exam fees across active clinics (roughly 130 / 360 / 530 / 480 /
+// 140 clinics per range); "Under $50" is mostly low-cost and nonprofit
+// clinics. Each range includes its upper end: $70 is in $50–$70.
+const EXAM_FEE_RANGES = [
+  { value: "all", label: "All prices" },
+  { value: "u50", label: "Under $50", below: 50 },
+  { value: "50to70", label: "$50–$70", from: 50, upTo: 70 },
+  { value: "70to85", label: "$70–$85", above: 70, upTo: 85 },
+  { value: "85to120", label: "$85–$120", above: 85, upTo: 120 },
+  { value: "o120", label: "Over $120", above: 120 },
+  { value: "noprice", label: "No Pricing Available" },
+];
 
 function StarField() {
   const dots = React.useMemo(() => {
@@ -648,14 +730,26 @@ function VetsContent() {
   const [animatingId, setAnimatingId] = useState(null);
   const [vets, setVets] = useState([]);
   const [prices, setPrices] = useState({});
+  // Clinics holding any price at all, and each clinic's newest price date.
+  // prices[] only carries the four card chips now (see /api/prices), so these
+  // answer what the full rows used to.
+  const [pricedIds, setPricedIds] = useState(new Set());
+  const [newestPrice, setNewestPrice] = useState({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState(searchParams.get("search") || "");
   const [neighborhood, setNeighborhood] = useState("All");
   const [acceptingFilter, setAcceptingFilter] = useState("All");
   const [priceRange, setPriceRange] = useState("all");
-  const [sortBy, setSortBy] = useState("price");
+  // "price:exam" | "price:dental" | "price:spay" | "price:neuter" | "near" |
+  // "recent" | "az". The default is the same as before: cheapest exam first.
+  const [sortBy, setSortBy] = useState("price:exam");
+  // Visitor's position for "Nearest", asked for only when they pick it.
+  // geoState: "idle" | "asking" | "ok" | "denied".
+  const [userCoords, setUserCoords] = useState(null);
+  const [geoState, setGeoState] = useState("idle");
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [ownership, setOwnership] = useState("All");
+  const [paymentPlan, setPaymentPlan] = useState("All");
   const [vetTypeFilter, setVetTypeFilter] = useState("All");
   const [visibleCount, setVisibleCount] = useState(20);
   const [isMobile, setIsMobile] = useState(false);
@@ -684,6 +778,7 @@ function VetsContent() {
     priceRange,
     sortBy,
     ownership,
+    paymentPlan,
     vetTypeFilter,
   ]);
 
@@ -728,56 +823,41 @@ function VetsContent() {
     }
     let cancelled = false;
     async function fetchPrices() {
-      // Paginated on purpose. Supabase returns at most 1000 rows per request,
-      // and there are far more prices than that — so this used to see only the
-      // first thousand and every vet past them looked priceless. That is why
-      // cards read "No pricing available" for clinics whose own profile page
-      // showed prices fine. The sync route has the same loop for the same
-      // reason; this page never got one.
-      //
-      // Only the columns the card reads, rather than *. At this row count the
-      // difference between six columns and twenty is most of the payload.
-      const pd = [];
-      {
-        const PAGE = 1000;
-        let from = 0;
-        while (true) {
-          const { data: page, error } = await supabase
-            .from("vet_prices")
-            .select(
-              "vet_id, price_low, price_high, price_type, in_conflict, created_at, services(name)",
-            )
-            .range(from, from + PAGE - 1);
-          if (error) {
-            console.error("vet_prices page failed:", error);
-            break;
-          }
-          if (!page || page.length === 0) break;
-          pd.push(...page);
-          if (page.length < PAGE) break;
-          from += PAGE;
-        }
-      }
+      // From /api/prices, not the vet_prices table. The table is admin-only
+      // now: this page used to page through all ~16,000 price rows, which is
+      // also exactly what a scraper wants. The server sends one entry per
+      // active clinic with the four chips a card shows (cheapest Exam,
+      // Dental, Spay, Neuter), contested prices already left out, and counts
+      // the load against the account's daily limit.
+      const res = await fetchPriceDirectory();
       if (cancelled) return;
-
       const pm = {};
-      pd.forEach((p) => {
-        // A price flagged in_conflict has two sources disagreeing and nobody
-        // has decided between them yet. The vet's own page hides those; this
-        // page was showing them, so a contested number could appear on a card
-        // and then not exist on the profile it links to.
-        if (p.in_conflict) return;
-        if (!pm[p.vet_id]) pm[p.vet_id] = [];
-        pm[p.vet_id].push(p);
-      });
+      const priced = new Set();
+      const newest = {};
+      if (res.ok && res.vets) {
+        for (const [id, v] of Object.entries(res.vets)) {
+          const vetId = Number(id);
+          pm[vetId] = v.rows || [];
+          if (v.priced) priced.add(vetId);
+          if (v.newest) newest[vetId] = v.newest;
+        }
+      } else if (res.status !== 401) {
+        console.error("price directory failed:", res.status, res.error);
+      }
       setPrices(pm);
+      setPricedIds(priced);
+      setNewestPrice(newest);
       setLoading(false);
     }
     fetchPrices();
     return () => {
       cancelled = true;
     };
-  }, [session]);
+    // Keyed on the account, not the session object: Supabase hands back a new
+    // session object on every token refresh and tab focus, which re-ran this
+    // and re-downloaded every price each time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session === undefined ? undefined : (session?.user?.id ?? null)]);
 
   useEffect(() => {
     if (!session) return;
@@ -801,7 +881,7 @@ function VetsContent() {
     e.preventDefault();
     e.stopPropagation();
     if (!session) {
-      router.push("/auth");
+      router.push(authHref({ from: "vets-save" }));
       return;
     }
     setAnimatingId(vetId);
@@ -836,6 +916,53 @@ function VetsContent() {
     ),
   ];
 
+  // Cheapest price a clinic lists for one of PRICE_SERVICES, or null.
+  function servicePrice(vetId, key) {
+    const names = PRICE_SERVICES[key]?.names || [];
+    return (
+      pickLowest(prices[vetId], (p) => names.includes(p.services?.name))
+        ?.price_low ?? null
+    );
+  }
+
+  function distanceTo(v) {
+    if (!userCoords || v.latitude == null || v.longitude == null) return null;
+    return milesBetween(
+      userCoords.lat,
+      userCoords.lng,
+      Number(v.latitude),
+      Number(v.longitude),
+    );
+  }
+
+  function chooseSort(v) {
+    setSortBy(v);
+    // The "location is off" note is only for the fallback, not a sort the
+    // visitor picks themselves.
+    if (v !== "near" && geoState === "denied") setGeoState("idle");
+    if (v === "near" && !userCoords) {
+      if (typeof navigator === "undefined" || !navigator.geolocation) {
+        setGeoState("denied");
+        setSortBy("recent");
+        return;
+      }
+      setGeoState("asking");
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          setGeoState("ok");
+        },
+        // Declined, blocked (non-HTTPS) or timed out: say so, and fall back to
+        // the freshest prices rather than an order that looks random.
+        () => {
+          setGeoState("denied");
+          setSortBy("recent");
+        },
+        { timeout: 8000, maximumAge: 10 * 60 * 1000 },
+      );
+    }
+  }
+
   const filtered = vets
     // ── FIX: neighborhood filter now uses composite neighborhood||city key ──
     .filter((v) => {
@@ -857,18 +984,25 @@ function VetsContent() {
       return v.accepting_new_patients === false;
     })
     .filter((v) => {
+      if (paymentPlan === "All") return true;
+      const plans = vetPlans(v);
+      if (paymentPlan === "any") return plans.length > 0;
+      return plans.includes(paymentPlan);
+    })
+    .filter((v) => {
       if (priceRange === "all") return true;
+      if (priceRange === "noprice") return !pricedIds.has(v.id);
+      const range = EXAM_FEE_RANGES.find((x) => x.value === priceRange);
+      if (!range) return true;
       // Cheapest exam row, so a clinic quoting by weight is filtered on the
       // same basis as its card shows.
-      const ep =
-        pickLowest(prices[v.id], (p) => p.services?.name === "Doctor Exam")
-          ?.price_low ?? null;
-      if (priceRange === "noprice")
-        return !prices[v.id] || prices[v.id].every((p) => !p.price_low);
+      const ep = servicePrice(v.id, "exam");
       if (ep === null) return false;
-      if (priceRange === "under75") return ep < 75;
-      if (priceRange === "75to125") return ep >= 75 && ep <= 125;
-      return ep > 125;
+      if (range.below != null && !(ep < range.below)) return false;
+      if (range.from != null && !(ep >= range.from)) return false;
+      if (range.above != null && !(ep > range.above)) return false;
+      if (range.upTo != null && !(ep <= range.upTo)) return false;
+      return true;
     })
     .filter(
       (v) =>
@@ -877,12 +1011,25 @@ function VetsContent() {
     )
     .sort((a, b) => {
       if (sortBy === "az") return a.name.localeCompare(b.name);
-      const ae =
-        pickLowest(prices[a.id], (p) => p.services?.name === "Doctor Exam")
-          ?.price_low ?? null;
-      const be =
-        pickLowest(prices[b.id], (p) => p.services?.name === "Doctor Exam")
-          ?.price_low ?? null;
+      if (sortBy === "recent") {
+        // last_verified is a date string (YYYY-MM-DD), so it sorts as text.
+        const d = (b.last_verified || "").localeCompare(a.last_verified || "");
+        return d || a.name.localeCompare(b.name);
+      }
+      if (sortBy === "near") {
+        // Without a position yet this falls through to the default order.
+        if (userCoords) {
+          const ad = distanceTo(a);
+          const bd = distanceTo(b);
+          if (ad === null && bd === null) return a.name.localeCompare(b.name);
+          if (ad === null) return 1;
+          if (bd === null) return -1;
+          return ad - bd;
+        }
+      }
+      const svc = sortBy.startsWith("price:") ? sortBy.slice(6) : "exam";
+      const ae = servicePrice(a.id, svc);
+      const be = servicePrice(b.id, svc);
       if (ae === null && be === null) return 0;
       if (ae === null) return 1;
       if (be === null) return -1;
@@ -894,6 +1041,7 @@ function VetsContent() {
     (acceptingFilter !== "All" ? 1 : 0) +
     (priceRange !== "all" ? 1 : 0) +
     (ownership !== "All" ? 1 : 0) +
+    (paymentPlan !== "All" ? 1 : 0) +
     (vetTypeFilter !== "All" ? 1 : 0);
 
   return (
@@ -955,6 +1103,11 @@ function VetsContent() {
            width equally and shrink together (no wrapping) from desktop to tablet. */
         .filters-row{display:flex;gap:12px;align-items:center}
         .filters-row-2{margin-top:0}
+        /* Up to five filters here, all on one row on laptops and desktops,
+           sharing the width equally (long values end in "…"). Only on
+           tablet widths, where five would be too narrow to read, do they
+           wrap; phones stack them (see max-width:768px). */
+        @media(min-width:769px) and (max-width:1023px){.filters-row-2{flex-wrap:wrap}.filters-row-2>.fbar-item{flex:1 1 200px!important}}
         .fbar-item{flex:1 1 0!important;min-width:0}
         /* Proportional widths: search widest, filters narrowest, evenly distributed */
         .fbar-search{flex:2.2 1 0!important}
@@ -1206,12 +1359,10 @@ function VetsContent() {
               <FilterDropdown
                 prefix="Sort:"
                 value={sortBy}
-                displayValue={sortBy === "az" ? "Name (A–Z)" : "Lowest Price"}
-                options={[
-                  { value: "price", label: "Lowest Price" },
-                  { value: "az", label: "Name (A–Z)" },
-                ]}
-                onChange={(v) => setSortBy(v)}
+                displayValue={sortLabel(sortBy)}
+                options={SORT_OPTIONS}
+                grouped
+                onChange={chooseSort}
                 active={false}
                 widthClass="fbar-sort"
               />
@@ -1249,6 +1400,61 @@ function VetsContent() {
                 }}
               >
                 <div className="filters-row filters-row-2">
+                  {/* Price dropdown — account only. With no prices in
+                      state, a guest picking "Under $75" gets zero vets and
+                      picking "No Pricing Available" gets every vet. Both are
+                      wrong, so the filter isn't offered.
+
+                      Order (13 Dec 2026): cost first (Exam fee, Payment
+                      plans), then can I get in (Availability), then what
+                      kind of clinic (Vet type, Ownership).
+
+                      Nothing stands in for it. This slot used to hold an empty
+                      spacer to keep four equal columns, but a signed-out
+                      visitor just saw a hole between Availability and
+                      Ownership and read it as a control that failed to load.
+                      Every item here is flex:1, so dropping the slot lets the
+                      filters that ARE offered share the row evenly. Same for
+                      Type below. */}
+                  {session ? (
+                    <FilterDropdown
+                      prefix="Exam fee:"
+                      value={priceRange}
+                      displayValue={
+                        priceRange === "all"
+                          ? "All"
+                          : (
+                              EXAM_FEE_RANGES.find(
+                                (r) => r.value === priceRange,
+                              ) || {}
+                            ).label || "All"
+                      }
+                      options={EXAM_FEE_RANGES.map((x) => ({
+                        value: x.value,
+                        label: x.label,
+                      }))}
+                      onChange={(v) => setPriceRange(v)}
+                      active={priceRange !== "all"}
+                    />
+                  ) : null}
+
+                  {/* Payment plans dropdown — public: plans are on the
+                      vets row, which everyone can read. */}
+                  <FilterDropdown
+                    prefix="Payment:"
+                    value={paymentPlan}
+                    displayValue={
+                      (
+                        PAYMENT_PLAN_OPTIONS.find(
+                          (o) => o.value === paymentPlan,
+                        ) || {}
+                      ).label || "All"
+                    }
+                    options={PAYMENT_PLAN_OPTIONS}
+                    onChange={(v) => setPaymentPlan(v)}
+                    active={paymentPlan !== "All"}
+                  />
+
                   {/* Availability dropdown */}
                   <FilterDropdown
                     prefix="Availability:"
@@ -1264,37 +1470,15 @@ function VetsContent() {
                     active={acceptingFilter !== "All"}
                   />
 
-                  {/* Price dropdown — account only. With no prices in
-                      state, a guest picking "Under $75" gets zero vets and
-                      picking "No Pricing Available" gets every vet. Both are
-                      wrong, so the filter isn't offered.
-
-                      Nothing stands in for it. This slot used to hold an empty
-                      spacer to keep four equal columns, but a signed-out
-                      visitor just saw a hole between Availability and
-                      Ownership and read it as a control that failed to load.
-                      Every item here is flex:1, so dropping the slot lets the
-                      filters that ARE offered share the row evenly. Same for
-                      Type below. */}
-                  {session ? (
+                  {/* Vet type dropdown */}
+                  {vetTypes.length > 2 ? (
                     <FilterDropdown
-                      prefix="Price:"
-                      value={priceRange}
-                      displayValue={
-                        priceRange === "all"
-                          ? "All"
-                          : (
-                              PRICE_RANGES.find(
-                                (r) => r.value === priceRange,
-                              ) || {}
-                            ).label || "All"
-                      }
-                      options={PRICE_RANGES.map((r) => ({
-                        value: r.value,
-                        label: r.label,
-                      }))}
-                      onChange={(v) => setPriceRange(v)}
-                      active={priceRange !== "all"}
+                      prefix="Vet type:"
+                      value={vetTypeFilter}
+                      displayValue={vetTypeFilter}
+                      options={vetTypes.map((t) => ({ value: t, label: t }))}
+                      onChange={(v) => setVetTypeFilter(v)}
+                      active={vetTypeFilter !== "All"}
                     />
                   ) : null}
 
@@ -1309,18 +1493,6 @@ function VetsContent() {
                     onChange={(v) => setOwnership(v)}
                     active={ownership !== "All"}
                   />
-
-                  {/* Type dropdown */}
-                  {vetTypes.length > 2 ? (
-                    <FilterDropdown
-                      prefix="Type:"
-                      value={vetTypeFilter}
-                      displayValue={vetTypeFilter}
-                      options={vetTypes.map((t) => ({ value: t, label: t }))}
-                      onChange={(v) => setVetTypeFilter(v)}
-                      active={vetTypeFilter !== "All"}
-                    />
-                  ) : null}
                 </div>
                 {activeFilterCount > 0 && (
                   <div
@@ -1336,6 +1508,7 @@ function VetsContent() {
                         setAcceptingFilter("All");
                         setPriceRange("all");
                         setOwnership("All");
+                        setPaymentPlan("All");
                         setVetTypeFilter("All");
                       }}
                     >
@@ -1358,6 +1531,13 @@ function VetsContent() {
             {loading
               ? "\u00A0"
               : `${filtered.length} vet${filtered.length !== 1 ? "s" : ""} found`}
+            {/* What the order means, when it isn't obvious from the menu. */}
+            {!loading && sortBy === "near" && geoState === "asking" &&
+              " · Finding your location…"}
+            {!loading && sortBy === "near" && geoState === "ok" &&
+              " · Closest first"}
+            {!loading && sortBy === "recent" && geoState === "denied" &&
+              " · Location is off, so showing the most recently verified first"}
           </p>
 
           <div
@@ -1394,10 +1574,8 @@ function VetsContent() {
                   );
                   const lu = vet.last_verified
                     ? new Date(vet.last_verified + "T12:00:00")
-                    : vp.length > 0
-                      ? new Date(
-                          Math.max(...vp.map((p) => new Date(p.created_at))),
-                        )
+                    : newestPrice[vet.id]
+                      ? new Date(newestPrice[vet.id])
                       : null;
                   const isSaved = savedVetIds.has(vet.id);
                   return (
@@ -1551,7 +1729,14 @@ function VetsContent() {
                           >
                             {!session && (
                               <div className="price-gate-overlay">
-                                <Link href="/auth" className="price-gate-btn">
+                                <Link
+                                  href={authHref({
+                                    tab: "signup",
+                                    from: "vets-price-gate",
+                                    redirect: "/vets",
+                                  })}
+                                  className="price-gate-btn"
+                                >
                                   <Lock size={13} strokeWidth={2.5} />
                                   Sign up to see pricing
                                 </Link>

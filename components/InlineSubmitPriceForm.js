@@ -1426,10 +1426,11 @@ export default function InlineSubmitPriceForm({
             {/* Header */}
             <div className="isp-head">
               <p className="isp-head-eyebrow">Community contribution</p>
-              <h3>Submit a vet price</h3>
+              <h3>Add your vet bill</h3>
               <p className="isp-head-subtitle">
-                Help other pet parents find honest pricing. Pick a vet, tell us
-                what you paid, and we'll review and add it to their listing.
+                Upload a receipt from the past year and we&rsquo;ll read the
+                prices for you. Check them, send them, and we review them
+                before they go on the clinic&rsquo;s page.
               </p>
             </div>
 

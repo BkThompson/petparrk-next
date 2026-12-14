@@ -4283,6 +4283,41 @@ export default function AdminPage() {
       }
     }
 
+    // Price lookups in the last 7 days, from price_access_log (written by
+    // /api/prices). Feeds two flags below: accounts that hit the hourly or
+    // daily limit, and accounts opening far more clinics than a person
+    // comparing vets would. Non-fatal: before the price-access SQL runs the
+    // table doesn't exist and this just finds nothing.
+    const priceBlocked = {};
+    const priceClinics = {};
+    try {
+      const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+      // Paged: Supabase returns at most 1,000 rows per request. No .in(ids):
+      // with every user's id in it the request URL gets too long.
+      const logData = [];
+      for (let from = 0; from < 50000; from += 1000) {
+        const { data: page, error } = await supabase
+          .from("price_access_log")
+          .select("user_id, kind, vet_id")
+          .gte("created_at", since)
+          .order("id")
+          .range(from, from + 999);
+        if (error || !page || page.length === 0) break;
+        logData.push(...page);
+        if (page.length < 1000) break;
+      }
+      for (const row of logData) {
+        if (row.kind === "blocked")
+          priceBlocked[row.user_id] = (priceBlocked[row.user_id] || 0) + 1;
+        if (row.kind === "clinic" && row.vet_id != null) {
+          if (!priceClinics[row.user_id]) priceClinics[row.user_id] = new Set();
+          priceClinics[row.user_id].add(row.vet_id);
+        }
+      }
+    } catch {
+      // No flags rather than a broken Users tab.
+    }
+
     // Emails — via the service-role admin route (auth.users isn't client-readable)
     let emailMap = {};
     try {
@@ -4318,6 +4353,19 @@ export default function AdminPage() {
         });
       if (total >= 25)
         computedFlags.push({ key: "high_volume", label: "High volume" });
+      // Price scraping signals (last 7 days). A person comparing vets opens a
+      // few dozen clinics; 150+ in a week, or any limit hit, is worth a look.
+      if (priceBlocked[p.id])
+        computedFlags.push({
+          key: "price_limit",
+          label: `Hit price limit ×${priceBlocked[p.id]}`,
+        });
+      const clinicsOpened = priceClinics[p.id]?.size || 0;
+      if (clinicsOpened >= 150)
+        computedFlags.push({
+          key: "price_heavy",
+          label: `${clinicsOpened} clinics in 7 days`,
+        });
       return {
         ...p,
         email: emailMap[p.id] || null,

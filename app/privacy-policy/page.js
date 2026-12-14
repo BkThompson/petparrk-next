@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-const EFFECTIVE_DATE = "December 1, 2026";
+const EFFECTIVE_DATE = "December 13, 2026";
 const CONTACT_EMAIL = "legal@nehalyn.com";
 const COMPANY_ADDRESS = "[Company Address], Oakland, California";
 
@@ -133,6 +133,12 @@ export default function PrivacyPolicy() {
                 It exists only to count how many free checks have come from one
                 connection, so the free allowance can be applied fairly. See
                 Section 6 for how long it is kept.
+              </li>
+              <li className="legal-li">
+                A record of when you load vet prices while signed in, including
+                which clinic price lists you open. We use it only to apply fair-use limits on price
+                lookups and to detect and prevent automated copying of our
+                pricing data. See Section 6 for how long it is kept.
               </li>
             </ul>
             <h3 className="legal-h3">2.3 Information from Third Parties</h3>
@@ -448,6 +454,13 @@ export default function PrivacyPolicy() {
               described in Section 2.2 are deleted within seven (7) days. They
               are never linked to an account, and they are not used for any
               purpose other than applying the free-check allowance.
+            </p>
+            <p className="legal-p">
+              <strong>Price lookup records.</strong> The records of price lookups
+              made while signed in, described in Section 2.2, are
+              deleted within ninety (90) days, and immediately if you delete
+              your account. They are used only to apply fair-use limits and to
+              prevent automated copying of pricing data.
             </p>
             <p className="legal-p">
               <strong>Uploaded documents.</strong> Receipt images and veterinary

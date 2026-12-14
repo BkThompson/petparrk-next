@@ -50,3 +50,17 @@ env-fix/
 # Watermarked banner previews, under NDA. Never commit.
 /public/hero/preview/
 scripts/node_modules/
+.scrape-guard-backup/
+scrape-guard/
+.scrape-guard-fix2-backup/
+scrape-guard-fix2/
+scrape-guard-fix1/
+.scrape-guard-fix3-backup/
+scrape-guard-fix3/
+.scrape-guard-fix4-backup/
+scrape-guard-fix4/
+.scrape-guard-fix5-backup/
+scrape-guard-fix5/
+.scrape-guard-fix6-backup/
+scrape-guard-fix6/
+scrape-guard-fix6b/

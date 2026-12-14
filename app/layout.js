@@ -5,6 +5,7 @@ import NavbarWrapper from "../components/NavbarWrapper";
 import FooterWrapper from "../components/FooterWrapper";
 import ScrollToTop from "../components/ScrollToTop";
 import WelcomeModal from "../components/WelcomeModal";
+import SignupSourceTracker from "../components/SignupSourceTracker";
 import { Suspense } from "react";
 import { HEX } from "../lib/tokens";
 
@@ -105,6 +106,7 @@ export default function RootLayout({ children }) {
         </a>
         <NavbarWrapper />
         <ScrollToTop />
+        <SignupSourceTracker />
         <main id="main-content" tabIndex={-1} style={{ flex: 1 }}>
           <ToastProvider>
             {children}

@@ -4,6 +4,7 @@ import { ArtNoSavedVets, ArtNoMatches } from "../../components/BrandArt";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { fetchPricesForClinics } from "../../lib/priceClient";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, Heart, Check, X } from "lucide-react";
 import PageLoader from "../../components/PageLoader";
@@ -85,10 +86,14 @@ export default function SavedVets() {
     });
     const vetList = vetIds.map((id) => vetMap[id]).filter(Boolean);
 
-    const { data: priceData } = await supabase
-      .from("vet_prices")
-      .select("*, services(name)")
-      .in("vet_id", vetIds);
+    // Through /api/prices: vet_prices is admin-only now. The route takes up
+    // to 60 clinics a call, so larger lists go in batches.
+    const priceData = [];
+    for (let i = 0; i < vetIds.length; i += 60) {
+      const res = await fetchPricesForClinics(vetIds.slice(i, i + 60));
+      if (res.ok) priceData.push(...(res.rows || []));
+      else console.error("saved vet prices failed:", res.status, res.error);
+    }
 
     const priceMap = {};
     priceData?.forEach((p) => {
