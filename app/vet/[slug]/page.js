@@ -1657,6 +1657,22 @@ export default function VetPage() {
                 <div style={{ padding: "20px 20px" }}>
                   <InfoLabel>Hours</InfoLabel>
                   <HoursDisplay lines={hoursLines} />
+                  {/* Notes the day-by-day hours can't hold, such as
+                      "Friday: by appointment only". Plain text from Admin. */}
+                  {vet.hours_note?.trim() && (
+                    <p
+                      style={{
+                        margin: "10px 0 0",
+                        fontSize: "14px",
+                        fontWeight: 500,
+                        color: C.slate,
+                        lineHeight: "1.6",
+                        overflowWrap: "break-word",
+                      }}
+                    >
+                      {vet.hours_note.trim()}
+                    </p>
+                  )}
                 </div>
               </div>
 

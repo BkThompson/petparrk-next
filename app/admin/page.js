@@ -1970,6 +1970,26 @@ function VetForm({
           value={form.hours || ""}
           onChange={(v) => set("hours", v)}
         />
+        {/* Hours note: plain text shown under the hours on the vet page, for
+            things the day-by-day picker can't hold ("Friday: by appointment
+            only", "Closed for lunch 12-1"). The picker only understands
+            times, so this lives in its own field instead of inside hours. */}
+        <label
+          className="adm-field-label"
+          style={{ marginTop: "12px", display: "block" }}
+        >
+          Hours note <span className="adm-note-tag">Public</span>
+        </label>
+        <p className="adm-vet-lookup-hint" style={{ margin: "0 0 8px" }}>
+          Shown under the hours on the vet page, e.g. "Friday: by appointment
+          only". Leave blank if none.
+        </p>
+        <input
+          className="adm-field-input"
+          value={form.hours_note || ""}
+          onChange={(e) => set("hours_note", e.target.value)}
+          placeholder="Friday: by appointment only"
+        />
       </div>
       <div className="adm-field adm-form-sec">
         <label className="adm-field-label">
@@ -6077,6 +6097,7 @@ export default function AdminPage() {
         payment_plans: vetForm.payment_plans || [],
         payment_plans_declined: vetForm.payment_plans_declined || [],
         hours: vetForm.hours,
+        hours_note: vetForm.hours_note?.trim() || null,
         status: vetForm.status,
         internal_notes: vetForm.internal_notes,
         pricing_note: vetForm.pricing_note || null,
