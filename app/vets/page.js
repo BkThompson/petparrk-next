@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { fetchAll } from "../../lib/fetchAll";
 import Link from "next/link";
 import {
   Heart,
@@ -795,11 +796,7 @@ function VetsContent() {
   // render a screen of "No pricing available" cards and then correct itself.
   useEffect(() => {
     async function fetchVets() {
-      const { data: vd } = await supabase
-        .from("vets")
-        .select("*")
-        .eq("status", "active")
-        .order("name");
+      const vd = await fetchAll(() => supabase.from("vets").select("*").eq("status", "active").order("name").order("id"));
       setVets(vd || []);
       if (!vd || vd.length === 0) setLoading(false);
     }
