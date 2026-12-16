@@ -32,7 +32,7 @@ import { authHref } from "../../../lib/signupSource";
 const ACCORDION_COPY = {
   4: {
     heading: "About dental pricing",
-    body: "Dental costs vary based on your dog's age, size, and the condition of their teeth. This is a starting estimate. Pre-surgical bloodwork and extractions, if needed, are typically billed separately. Always call to confirm for your specific pet.",
+    body: "Dental pricing depends on your dog's size, age and dental health, including whether x-rays or extractions are needed.",
   },
   8: {
     heading: "About non-anesthesia dental",
@@ -40,11 +40,11 @@ const ACCORDION_COPY = {
   },
   5: {
     heading: "About spay pricing",
-    body: "Surgery costs depend on your dog's size, age, weight, and health. A dog in heat or overweight at the time of surgery may cost more. Pre-surgical bloodwork is often billed separately. Always call to confirm pricing for your specific pet.",
+    body: "Final pricing depends on your dog's weight, age and overall health, and on any additional care needed, such as pre-anesthetic bloodwork, pain medication, or surgery for a dog that is in heat.",
   },
   6: {
     heading: "About neuter pricing",
-    body: "Surgery costs depend on your dog's size, age, weight, and health. Pre-surgical bloodwork is often billed separately. Always call to confirm pricing for your specific pet.",
+    body: "Final pricing depends on your dog's weight, age and overall health, and on any additional care needed, such as pre-anesthetic bloodwork, pain medication, or a retained testicle.",
   },
   7: {
     heading: "About emergency fees",
