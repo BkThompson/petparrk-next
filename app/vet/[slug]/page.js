@@ -275,7 +275,8 @@ const NOTE_CLOSING =
   "Prices are estimates provided by the clinic and can vary by pet, so we recommend confirming with the clinic before you book.";
 function clinicNoteHtml(note) {
   const s = String(note || "").trim();
-  if (/<[a-z][^>]*>/i.test(s)) return s;
+  const closingP = `<p class="vs-clinicnote-closing">${NOTE_CLOSING}</p>`;
+  if (/<[a-z][^>]*>/i.test(s)) return s.split(`<p>${NOTE_CLOSING}</p>`).join(closingP);
   const paras = [];
   let body = s;
   if (body.endsWith(NOTE_CLOSING)) {
@@ -287,7 +288,7 @@ function clinicNoteHtml(note) {
     .filter(Boolean)
     .forEach((x) => paras.push(x));
   if (s.endsWith(NOTE_CLOSING)) paras.push(NOTE_CLOSING);
-  return paras.map((x) => `<p>${x}</p>`).join("");
+  return paras.map((x) => (x === NOTE_CLOSING ? closingP : `<p>${x}</p>`)).join("");
 }
 
 // Turns the raw vet_prices rows into what the page shows. Pulled out of the
@@ -1091,6 +1092,7 @@ export default function VetPage() {
            elements — they need the size set explicitly to be targetable. */
         .vs-clinicnote-body p{margin:0 0 8px;font-size:15px;line-height:1.6;}
         .vs-clinicnote-body p:last-child{margin:0;}
+        .vs-clinicnote-body p.vs-clinicnote-closing{margin-top:16px;font-style:italic;font-weight:400;color:${C.slate};}
         /* The weight band beside a tiered service name. Muted and smaller, so
            a repeated "Spay" reads as one service in bands rather than five
            unrelated rows. Inline, so it wraps under a long name on a phone. */
