@@ -276,7 +276,8 @@ const NOTE_CLOSING =
 function clinicNoteHtml(note) {
   const s = String(note || "").trim();
   const closingP = `<p class="vs-clinicnote-closing">${NOTE_CLOSING}</p>`;
-  if (/<[a-z][^>]*>/i.test(s)) return s.split(`<p>${NOTE_CLOSING}</p>`).join(closingP);
+  if (/<[a-z][^>]*>/i.test(s))
+    return s.split(`<p>${NOTE_CLOSING}</p>`).join(closingP);
   const paras = [];
   let body = s;
   if (body.endsWith(NOTE_CLOSING)) {
@@ -288,7 +289,20 @@ function clinicNoteHtml(note) {
     .filter(Boolean)
     .forEach((x) => paras.push(x));
   if (s.endsWith(NOTE_CLOSING)) paras.push(NOTE_CLOSING);
-  return paras.map((x) => (x === NOTE_CLOSING ? closingP : `<p>${x}</p>`)).join("");
+  return paras
+    .map((x) => (x === NOTE_CLOSING ? closingP : `<p>${x}</p>`))
+    .join("");
+}
+
+// True when a clinic note holds nothing but the closing line. The page then
+// shows the line without the "About pricing here" heading.
+function closingOnly(note) {
+  const t = String(note || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;|&#160;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t === NOTE_CLOSING;
 }
 
 // Turns the raw vet_prices rows into what the page shows. Pulled out of the
@@ -1092,7 +1106,7 @@ export default function VetPage() {
            elements — they need the size set explicitly to be targetable. */
         .vs-clinicnote-body p{margin:0 0 8px;font-size:15px;line-height:1.6;}
         .vs-clinicnote-body p:last-child{margin:0;}
-        .vs-clinicnote-body p.vs-clinicnote-closing{margin-top:16px;font-style:italic;font-weight:400;color:${C.slate};}
+        .vs-clinicnote-body p.vs-clinicnote-closing{margin-top:0px;font-style:italic;font-weight:400;color:${C.slate};}
         /* The weight band beside a tiered service name. Muted and smaller, so
            a repeated "Spay" reads as one service in bands rather than five
            unrelated rows. Inline, so it wraps under a long name on a phone. */
@@ -1672,7 +1686,9 @@ export default function VetPage() {
                         overflowWrap: "break-word",
                       }}
                     >
-                      <span style={{ whiteSpace: "pre-line" }}>{vet.hours_note.trim()}</span>
+                      <span style={{ whiteSpace: "pre-line" }}>
+                        {vet.hours_note.trim()}
+                      </span>
                     </p>
                   )}
                 </div>
@@ -2317,7 +2333,9 @@ export default function VetPage() {
                           best reason. */}
                       {hasText(vet.pricing_note) && (
                         <div className="vs-clinicnote">
-                          <p className="vs-clinicnote-h">About pricing here</p>
+                          {!closingOnly(vet.pricing_note) && (
+                            <p className="vs-clinicnote-h">About pricing here</p>
+                          )}
                           <div
                             className="vs-clinicnote-body"
                             dangerouslySetInnerHTML={{
