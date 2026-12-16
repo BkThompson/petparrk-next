@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
+import { fetchAll } from "../../lib/fetchAll";
 import Link from "next/link";
 // Arrows come from Lucide so Prev/Skip match every other arrow in the
 // product. The rest of this file uses hand-rolled SVG for its nav marks;
@@ -4700,8 +4701,8 @@ export default function AdminPage() {
           .select("*")
           .eq("status", "pending")
           .order("created_at"),
-        supabase.from("vets").select("*").eq("status", "active").order("name"),
-        supabase.from("vet_prices").select("vet_id"),
+        fetchAll(() => supabase.from("vets").select("*").eq("status", "active").order("name").order("id")).then((data) => ({ data })),
+        fetchAll(() => supabase.from("vet_prices").select("vet_id").not("vet_id", "is", null).order("id")).then((data) => ({ data })),
       ]);
     const vetsWithPrices = new Set((prices || []).map((p) => p.vet_id));
     const pending = (pendingVetsList || []).map((v) => ({
