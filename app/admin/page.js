@@ -4145,10 +4145,10 @@ export default function AdminPage() {
     setSubLoading(true);
     // Phase D: pull the receipt-extraction fields so batches can be grouped and
     // the corrected approve logic has price_low/high, price_type, service_id, etc.
-    const { data } = await supabase
+    const { data } = await fetchAll(() => supabase
       .from("price_submissions")
       .select("*")
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false }).order("id")).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
     const subs = data || [];
 
     // Attach the submitter's real name (from profiles) so the review UI shows
@@ -4261,12 +4261,12 @@ export default function AdminPage() {
 
   async function fetchUsers() {
     setUsersLoading(true);
-    const { data } = await supabase
+    const { data } = await fetchAll(() => supabase
       .from("profiles")
       .select(
         "id, full_name, zip_code, created_at, is_public, status, is_flagged, flag_reason",
       )
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false }).order("id")).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
     const profiles = data || [];
 
     if (profiles.length === 0) {
@@ -4444,10 +4444,10 @@ export default function AdminPage() {
 
   async function fetchPets() {
     setPetsLoading(true);
-    const { data: petsData } = await supabase
+    const { data: petsData } = await fetchAll(() => supabase
       .from("pets")
       .select("id, name, species, breed, birthday, weight_value, sex, owner_id")
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false }).order("id")).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
 
     if (!petsData?.length) {
       setPets([]);
@@ -4696,11 +4696,11 @@ export default function AdminPage() {
     setCallQueueLoading(true);
     const [{ data: pendingVetsList }, { data: activeVets }, { data: prices }] =
       await Promise.all([
-        supabase
+        fetchAll(() => supabase
           .from("pending_vets")
           .select("*")
           .eq("status", "pending")
-          .order("created_at"),
+          .order("created_at").order("id")).then((data) => ({ data, error: null }), (error) => ({ data: null, error })),
         fetchAll(() => supabase.from("vets").select("*").eq("status", "active").order("name").order("id")).then((data) => ({ data })),
         fetchAll(() => supabase.from("vet_prices").select("vet_id").not("vet_id", "is", null).order("id")).then((data) => ({ data })),
       ]);
@@ -5067,10 +5067,10 @@ export default function AdminPage() {
 
   async function fetchAllCallNotes() {
     setAllNotesLoading(true);
-    const { data } = await supabase
+    const { data } = await fetchAll(() => supabase
       .from("call_notes")
       .select("*")
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false }).order("id")).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
     setAllCallNotes(data || []);
     setAllNotesLoading(false);
   }
@@ -5448,10 +5448,10 @@ export default function AdminPage() {
 
   async function fetchWaitlist() {
     setWaitlistLoading(true);
-    const { data } = await supabase
+    const { data } = await fetchAll(() => supabase
       .from("waitlist")
       .select("id, email, source, created_at")
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false }).order("id")).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
     setWaitlist(data || []);
     setWaitlistLoading(false);
   }
