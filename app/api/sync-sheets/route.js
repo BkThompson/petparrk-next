@@ -733,7 +733,16 @@ export async function POST(request) {
   function plain(v) {
     return String(v || "")
       .replace(/<[^>]*>/g, " ")
-      .replace(/&nbsp;/g, " ")
+      // Admin saves notes as HTML, so "&" arrives as "&amp;" while the sheet
+      // has a plain "&". Decode before comparing, or every note with an "&"
+      // shows as a difference although the text is identical. &amp; goes
+      // last so "&amp;lt;" is not decoded twice.
+      .replace(/&nbsp;|&#160;/g, " ")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&#039;|&apos;/g, "'")
+      .replace(/&amp;/g, "&")
       .replace(/\s+/g, " ")
       .trim();
   }
