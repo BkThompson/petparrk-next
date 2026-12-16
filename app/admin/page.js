@@ -1991,7 +1991,7 @@ function VetForm({
           className="adm-field-input"
           value={form.hours_note || ""}
           onChange={(e) => set("hours_note", e.target.value)}
-          placeholder={"Lobby hours:\nMon – Fri: 7:00AM – 6:00PM\nSat: 7:00AM – 5:00PM\n\nClosed from noon – 2:00PM on Wednesdays for staff training."}
+          placeholder="Example: Lobby hours Mon–Fri 7am–6pm. Closed Wed noon–2pm for staff training."
         />
       </div>
       <div className="adm-field adm-form-sec">
