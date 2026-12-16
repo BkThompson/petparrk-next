@@ -386,8 +386,17 @@ const STATE_ABBR_TO_NAME = {
   DC: "District of Columbia",
 };
 function stateToFull(s) {
+  // Despite the name, this returns the 2-letter code ("CA"). The database
+  // stores codes and the State dropdown's values are codes; when this used to
+  // return "California", a clinic stored as "CA" matched no option, so the
+  // dropdown showed blank and picking a state saved "California".
   if (!s) return s;
-  return STATE_ABBR_TO_NAME[s.toUpperCase()] || s;
+  const t = String(s).trim();
+  if (STATE_ABBR_TO_NAME[t.toUpperCase()]) return t.toUpperCase();
+  const hit = Object.entries(STATE_ABBR_TO_NAME).find(
+    ([, n]) => n.toLowerCase() === t.toLowerCase(),
+  );
+  return hit ? hit[0] : t;
 }
 
 // Turn a clinic name into a URL slug: lowercase, strip punctuation, hyphenate.
@@ -1812,13 +1821,12 @@ function VetForm({
           <select
             aria-label="State"
             className="adm-field-input adm-field-select"
-            value={form.state || ""}
+            value={stateToFull(form.state) || "CA"}
             onChange={(e) => set("state", e.target.value)}
           >
-            <option value="">—</option>
-            {US_STATES.map((s) => (
-              <option key={s} value={s}>
-                {s}
+            {Object.entries(STATE_ABBR_TO_NAME).map(([abbr, full]) => (
+              <option key={abbr} value={abbr}>
+                {full}
               </option>
             ))}
           </select>
@@ -4795,7 +4803,7 @@ export default function AdminPage() {
             slug,
             address: vetToSave.address,
             city: vetToSave.city,
-            state: vetToSave.state || null,
+            state: stateToFull(vetToSave.state) || "CA",
             zip_code: vetToSave.zip_code,
             phone: vetToSave.phone,
             // ── cleanWebsiteUrl applied here ──
@@ -5720,7 +5728,7 @@ export default function AdminPage() {
         slug,
         address: form.address,
         city: form.city,
-        state: form.state || null,
+        state: stateToFull(form.state) || "CA",
         zip_code: form.zip_code,
         phone: form.phone,
         // ── cleanWebsiteUrl strips tracking params automatically ──
@@ -6052,13 +6060,16 @@ export default function AdminPage() {
     const initialVetForm = { ...vet, ...overrides, vet_type: dedupedType };
     setVetForm(initialVetForm);
     snapshotEditor(initialVetForm);
+    // A clinic that was already verified opens with its checks ticked, so
+    // reopening it doesn't wipe the ticks and lock the Save button again.
+    const wasVerified = !!vet.last_verified;
     setVetVerifyChecks({
-      address: false,
-      phone: false,
-      website: false,
-      hours: false,
-      neighborhood: false,
-      ownership: false,
+      address: wasVerified,
+      phone: wasVerified,
+      website: wasVerified,
+      hours: wasVerified,
+      neighborhood: wasVerified,
+      ownership: wasVerified,
     });
     // Scroll the newly-opened editor into view at the top, so switching from one
     // editor to another lands at the start of the new form (not wherever the
@@ -6078,6 +6089,15 @@ export default function AdminPage() {
 
   async function saveVet() {
     setVetSaving(true);
+    // Ticking every check on an active clinic records the verification, so
+    // the ticks are remembered the next time the clinic is opened.
+    const lastVerified =
+      vetForm.last_verified ||
+      (vetForm.status === "active" &&
+      Object.values(vetVerifyChecks).every(Boolean)
+        ? new Date().toISOString().slice(0, 10)
+        : null);
+    const stateCode = stateToFull(vetForm.state) || "CA";
     const { error } = await supabase
       .from("vets")
       .update({
@@ -6085,7 +6105,7 @@ export default function AdminPage() {
         slug: vetForm.slug,
         neighborhood: vetForm.neighborhood || null,
         city: vetForm.city,
-        state: vetForm.state || null,
+        state: stateCode,
         address: vetForm.address,
         zip_code: vetForm.zip_code,
         phone: vetForm.phone,
@@ -6106,14 +6126,20 @@ export default function AdminPage() {
         pricing_note: vetForm.pricing_note || null,
         deposit_policy: vetForm.deposit_policy || null,
         surgery_instructions: vetForm.surgery_instructions || null,
-        last_verified: vetForm.last_verified,
+        last_verified: lastVerified,
       })
       .eq("id", editingVet);
     if (!error) {
       setVets((prev) =>
         prev.map((v) =>
           v.id === editingVet
-            ? { ...v, ...vetForm, website: cleanWebsiteUrl(vetForm.website) }
+            ? {
+                ...v,
+                ...vetForm,
+                state: stateCode,
+                last_verified: lastVerified,
+                website: cleanWebsiteUrl(vetForm.website),
+              }
             : v,
         ),
       );
@@ -6433,6 +6459,7 @@ export default function AdminPage() {
       .insert({
         ...addVetForm,
         slug,
+        state: stateToFull(addVetForm.state) || "CA",
         // ── cleanWebsiteUrl applied on add ──
         website: cleanWebsiteUrl(addVetForm.website),
         neighborhood: addVetForm.neighborhood || null,
