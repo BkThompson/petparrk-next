@@ -1985,11 +1985,13 @@ function VetForm({
           Shown under the hours on the vet page, e.g. "Friday: by appointment
           only". Leave blank if none.
         </p>
-        <input
+        <textarea
+          rows={8}
+          style={{ minHeight: "160px", resize: "vertical", lineHeight: "1.5", fontFamily: "inherit" }}
           className="adm-field-input"
           value={form.hours_note || ""}
           onChange={(e) => set("hours_note", e.target.value)}
-          placeholder="Friday: by appointment only"
+          placeholder={"Lobby hours:\nMon – Fri: 7:00AM – 6:00PM\nSat: 7:00AM – 5:00PM\n\nClosed from noon – 2:00PM on Wednesdays for staff training."}
         />
       </div>
       <div className="adm-field adm-form-sec">

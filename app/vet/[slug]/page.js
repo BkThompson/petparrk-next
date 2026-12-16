@@ -1670,7 +1670,7 @@ export default function VetPage() {
                         overflowWrap: "break-word",
                       }}
                     >
-                      {vet.hours_note.trim()}
+                      <span style={{ whiteSpace: "pre-line" }}>{vet.hours_note.trim()}</span>
                     </p>
                   )}
                 </div>
