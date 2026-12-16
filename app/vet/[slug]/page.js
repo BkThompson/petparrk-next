@@ -1271,12 +1271,8 @@ export default function VetPage() {
                 textWrap: "pretty",
               }}
             >
-              {/* &nbsp; keeps "before you book." together so the last line is
-                  never a single word. */}
-              These are verified prices and estimates to help you plan with
-              confidence. They aren&apos;t formal quotes. Costs can vary by pet
-              and visit, so we recommend confirming with the clinic
-              before&nbsp;you&nbsp;book.
+              {/* &nbsp; keeps "formal quotes." together so the last line is never a single word. */}
+              These prices are estimates to help you plan with confidence. They aren&apos;t formal&nbsp;quotes.
             </p>
           </div>
         </div>
