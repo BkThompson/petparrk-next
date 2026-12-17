@@ -1206,7 +1206,7 @@ export default function Home() {
                           }}
                         >
                           {lu
-                            ? `Verified ${lu.toLocaleDateString("en-US", { month: "short", year: "numeric" })}`
+                            ? `Last verified: ${lu.toLocaleDateString("en-US", { month: "long", year: "numeric" })}`
                             : ""}
                         </span>
                         <Link

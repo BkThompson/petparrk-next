@@ -2198,7 +2198,7 @@ export default function VetPage() {
                       </strong>
                       {(vet.last_verified || teaser.newest) && (
                         <span className="vs-teaser-date">
-                          Last verified{" "}
+                          Last verified:{" "}
                           {formatVerifiedDate(
                             vet.last_verified
                               ? vet.last_verified + "T12:00:00"
@@ -2234,7 +2234,7 @@ export default function VetPage() {
                             color: C.muted,
                           }}
                         >
-                          Last verified {formatVerifiedDate(lastVerified)}
+                          Last verified: {formatVerifiedDate(lastVerified)}
                         </p>
                       )}
                       {/* Shown only when two or more of the owner's pets could
