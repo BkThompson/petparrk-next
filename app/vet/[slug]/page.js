@@ -619,6 +619,7 @@ export default function VetPage() {
     }
     let cancelled = false;
     const load = () => {
+      // paging-ok: the signed-in owner's own pets
       supabase
         .from("pets")
         .select("id, name, species, weight_value, altered_status")

@@ -12,34 +12,17 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { rankVets } from "../../../../lib/vetRanking";
+import { fetchAll } from "../../../../lib/fetchAll";
+import { coordsForZip } from "../../../../lib/zipCoords";
 
-// ZIP → coordinates is a paid Google call, so each ZIP is looked up once per
-// server instance. "Use my location" sends coordinates directly and never
-// touches Google at all.
-const zipCache = new Map();
-
-async function coordsForZip(zip) {
-  if (zipCache.has(zip)) return zipCache.get(zip);
-  const key = process.env.GOOGLE_PLACES_API_KEY;
-  if (!key) return null;
-  try {
-    const res = await fetch(
-      "https://maps.googleapis.com/maps/api/geocode/json?components=postal_code:" +
-        zip +
-        "|country:US&key=" +
-        key,
-    );
-    const data = await res.json();
-    const loc = data.results?.[0]?.geometry?.location;
-    if (!loc) return null;
-    const coords = { lat: loc.lat, lng: loc.lng };
-    zipCache.set(zip, coords);
-    return coords;
-  } catch (err) {
-    console.error("[nearby] ZIP lookup failed:", err?.message);
-    return null;
-  }
-}
+// ZIP → coordinates used to be a paid Google Geocoding call here. It was the
+// only Google request on the visitor path, so it was also the only Google cost
+// that grew with traffic — and the Map that cached it was per server instance,
+// so Vercel's cold starts re-billed the same popular ZIPs all day.
+//
+// It is now a lookup in a table shipped with the app (lib/zipCoords.js): free
+// at any volume, faster, and it cannot fail. "Use my location" still sends
+// coordinates straight from the browser and skips this entirely.
 
 export async function POST(req) {
   let body;
@@ -57,9 +40,15 @@ export async function POST(req) {
     if (!/^\d{5}$/.test(z)) {
       return Response.json({ error: "zip_invalid" }, { status: 400 });
     }
-    const coords = await coordsForZip(z);
+    // The table is California-only, which is also the product's coverage. A
+    // ZIP outside it has no useful answer — there are no clinics to rank — so
+    // say so plainly rather than returning an empty list.
+    const coords = coordsForZip(z);
     if (!coords) {
-      return Response.json({ error: "zip_not_found" }, { status: 404 });
+      return Response.json(
+        { error: "zip_outside_california" },
+        { status: 404 },
+      );
     }
     ({ lat, lng } = coords);
   }
@@ -71,16 +60,25 @@ export async function POST(req) {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
     { auth: { persistSession: false } },
   );
-  const { data: vets, error } = await db
-    .from("vets")
-    .select(
-      "id, slug, name, phone, address, city, hours, vet_type, specialties, dogs_cats_only, latitude, longitude, accepting_new_patients, carecredit",
-    )
-    .eq("status", "active")
-    .not("latitude", "is", null);
-
-  if (error) {
-    console.error("[nearby] vet query failed:", error.message);
+  // Paged. Supabase returns at most 1,000 rows per request, and there are
+  // 1,802 active clinics with coordinates — so this silently ranked an
+  // arbitrary 1,000 of them and ignored the other 802. The nearest clinic to
+  // the visitor was often in the half that was never fetched, which is why
+  // "near you" returned places that looked random. No error was raised,
+  // because a capped read is a successful read.
+  let vets;
+  try {
+    vets = await fetchAll(() =>
+      db
+        .from("vets")
+        .select(
+          "id, slug, name, phone, address, city, hours, vet_type, specialties, dogs_cats_only, latitude, longitude, accepting_new_patients, carecredit",
+        )
+        .eq("status", "active")
+        .not("latitude", "is", null),
+    );
+  } catch (error) {
+    console.error("[nearby] vet query failed:", error?.message);
     return Response.json({ error: "lookup_failed" }, { status: 500 });
   }
 

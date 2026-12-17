@@ -15,6 +15,7 @@ import { Heart, Check, X, ArrowRight, Lock } from "lucide-react";
 import HeroBanner from "../components/HeroBanner";
 import { heroArt } from "../lib/heroArt";
 import { fetchPriceDirectory } from "../lib/priceClient";
+import { fetchAll } from "../lib/fetchAll";
 import { authHref } from "../lib/signupSource";
 
 function formatPrice(low, high, type) {
@@ -57,11 +58,29 @@ function getDistance(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// Where a clinic actually is, for ranking "Vets near you".
+//
+// This used to look the clinic's neighbourhood up in NEIGHBORHOOD_COORDS and
+// return OAKLAND for anything it did not recognise. That table holds 16 Bay
+// Area names, written when the Bay Area was the whole catalogue. Of the 1,806
+// active clinics today, 25 match one of those names and 1,781 do not — so
+// almost every clinic in the state was being placed at the same point in
+// Oakland, every distance came out equal, and the sort fell through to the
+// query's own order. That is why a Ventura clinic led "Vets near you" for
+// someone in Oakland: "101 Pet Vet" is simply first alphabetically.
+//
+// vets.latitude/longitude is filled in for 1,802 of them, so use it. The old
+// table stays as a last resort for a clinic that has no coordinates yet, and
+// null now means "cannot rank this one by distance" rather than a silent
+// default that is wrong 98% of the time.
 function getVetCoords(vet) {
-  const hood = vet.neighborhood || vet.city || "";
+  const lat = Number(vet?.latitude);
+  const lng = Number(vet?.longitude);
+  if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  const hood = vet?.neighborhood || vet?.city || "";
   for (const [key, coords] of Object.entries(NEIGHBORHOOD_COORDS))
     if (hood.toLowerCase().includes(key.toLowerCase())) return coords;
-  return NEIGHBORHOOD_COORDS["Oakland"];
+  return null;
 }
 
 const PILLARS = [
@@ -437,11 +456,23 @@ export default function Home() {
   // it would read "No vets to show yet" for a second and then fill in.
   useEffect(() => {
     async function fetchVets() {
-      const { data: vetData } = await supabase
-        .from("vets")
-        .select("*")
-        .eq("status", "active")
-        .order("name");
+      // Paged. Supabase caps a request at 1,000 rows and there are 1,806
+      // active clinics, so this used to return the first 1,000 by name — the
+      // home page simply had no idea the rest existed, with no error, because
+      // a capped read is a successful read. Find a Vet already pages this way.
+      let vetData = [];
+      try {
+        vetData = await fetchAll(() =>
+          supabase
+            .from("vets")
+            .select("*")
+            .eq("status", "active")
+            .order("name")
+            .order("id"),
+        );
+      } catch (err) {
+        console.error("[home] vet load failed:", err?.message);
+      }
       setVets(vetData || []);
       if (!vetData || vetData.length === 0) setLoading(false);
     }
@@ -503,6 +534,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!session) return;
+    // paging-ok: one account's saved clinics
     supabase
       .from("saved_vets")
       .select("vet_id")
@@ -551,6 +583,11 @@ export default function Home() {
       if (userCoords) {
         const aC = getVetCoords(a),
           bC = getVetCoords(b);
+        // No coordinates means no distance. Send those to the back instead of
+        // giving them a default position, which is what caused this bug.
+        if (!aC && !bC) return 0;
+        if (!aC) return 1;
+        if (!bC) return -1;
         return (
           getDistance(userCoords.lat, userCoords.lng, aC.lat, aC.lng) -
           getDistance(userCoords.lat, userCoords.lng, bC.lat, bC.lng)
@@ -606,8 +643,8 @@ export default function Home() {
         <input
           type="text"
           className="hero-search"
-          placeholder="Search by vet name or neighborhood..."
-          aria-label="Search by vet name or neighborhood"
+          placeholder="Search by vet name, neighborhood or ZIP..."
+          aria-label="Search by vet name, neighborhood or ZIP"
           value={heroSearch}
           onChange={(e) => setHeroSearch(e.target.value)}
         />

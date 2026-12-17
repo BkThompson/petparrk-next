@@ -178,6 +178,7 @@ export async function POST(request) {
     });
   }
 
+  // paging-ok: one clinic, and only the services asked about
   // ── Look up prices at this vet
   const priceQuery = supabaseAdmin
     .from("vet_prices")

@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import Anthropic from "@anthropic-ai/sdk";
+import { fetchAll } from "@/lib/fetchAll";
 
 // ⚠️ This route uses the service role key intentionally.
 // It bypasses RLS to read vets/services and write vet_prices during AI price scraping.
@@ -139,22 +140,34 @@ export async function GET(request) {
       return Response.json({ error: "No services found" }, { status: 500 });
 
     // Get vets with websites that don't have prices yet
-    const { data: allVets } = await supabase
-      .from("vets")
-      .select("id, name, website")
-      .eq("status", "active")
-      .not("website", "is", null);
-    const { data: existingPrices } = await supabase
-      .from("vet_prices")
-      .select("vet_id");
+    // Paged. vet_prices holds 16,382 rows, so the "already has prices" set was
+    // built from the first 1,000 of them — meaning clinics that were already
+    // priced looked unpriced and got scraped again. The vets read is paged for
+    // the same reason: 1,828 rows, capped at 1,000.
+    const allVets = await fetchAll(() =>
+      supabase
+        .from("vets")
+        .select("id, name, website")
+        .eq("status", "active")
+        .not("website", "is", null)
+        .order("id"),
+    );
+    const existingPrices = await fetchAll(() =>
+      supabase.from("vet_prices").select("vet_id").order("id"),
+    );
     const vetsWithPrices = new Set((existingPrices || []).map((p) => p.vet_id));
 
     // Also check pending_vets with websites
-    const { data: pendingWithSites } = await supabase
-      .from("pending_vets")
-      .select("id, name, website")
-      .eq("status", "pending")
-      .not("website", "is", null);
+    // Paged. pending_vets holds 2,392 rows, so this stopped at 1,000 and the
+    // rest were never offered for scraping.
+    const pendingWithSites = await fetchAll(() =>
+      supabase
+        .from("pending_vets")
+        .select("id, name, website")
+        .eq("status", "pending")
+        .not("website", "is", null)
+        .order("id"),
+    );
 
     const vetsToProcess = [
       ...(allVets || [])

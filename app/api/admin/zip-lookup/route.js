@@ -15,8 +15,14 @@
 //      server rather than an HTTP-referrer restriction.
 
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/adminAuth";
 
 export async function GET(request) {
+  // Billable Google Geocoding, and it had no check either. Same reasoning as
+  // vet-lookup: /api/admin/ was a naming convention, not a guard.
+  const auth = await requireAdmin(request, "any");
+  if (!auth.ok) return auth.response;
+
   const { searchParams } = new URL(request.url);
   const zip = (searchParams.get("zip") || "").trim();
 

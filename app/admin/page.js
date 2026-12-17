@@ -823,6 +823,7 @@ async function uniqueVetSlug(name, city) {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
   const base = slugify(name) || "clinic";
+  // paging-ok: slugs sharing one prefix, a handful at most
   const { data } = await supabase
     .from("vets")
     .select("slug")
@@ -1620,6 +1621,20 @@ function PaymentPlansField({ row, onChange, style }) {
   );
 }
 
+// The two lookup routes under /api/admin/ now require an admin session,
+// because they spend money on Google and were previously open to anyone. They
+// are GETs, so there is no body to carry the token — it goes in the header,
+// the same way every other admin POST in this file does it. One helper rather
+// than three copies of the same four lines.
+async function adminGet(url) {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${session?.access_token || ""}` },
+  });
+}
+
 function VetForm({
   form,
   setForm,
@@ -1650,7 +1665,7 @@ function VetForm({
     setPlaceSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(
+        const res = await adminGet(
           `/api/admin/vet-lookup?q=${encodeURIComponent(q)}`,
         );
         if (res.ok && !cancelled) {
@@ -1671,7 +1686,7 @@ function VetForm({
   const pickPlace = async (placeId) => {
     setPlaceSearching(true);
     try {
-      const res = await fetch(
+      const res = await adminGet(
         `/api/admin/vet-lookup?place_id=${encodeURIComponent(placeId)}`,
       );
       if (res.ok) {
@@ -1716,7 +1731,7 @@ function VetForm({
     if (!/^\d{5}$/.test(zip5)) return;
     setZipLooking(true);
     try {
-      const res = await fetch(`/api/admin/zip-lookup?zip=${zip5}`);
+      const res = await adminGet(`/api/admin/zip-lookup?zip=${zip5}`);
       if (res.ok) {
         const data = await res.json();
         setForm((p) => ({
@@ -4165,6 +4180,7 @@ export default function AdminPage() {
     // who submitted, instead of a generic "a user". Falls back to email.
     const userIds = [...new Set(subs.map((s) => s.user_id).filter(Boolean))];
     if (userIds.length > 0) {
+      // paging-ok: the submitters on this page of submissions
       const { data: profs } = await supabase
         .from("profiles")
         .select("id, full_name")
@@ -4290,6 +4306,7 @@ export default function AdminPage() {
     // Pet counts — group by owner_id
     const petCounts = {};
     {
+      // paging-ok: pets owned by this page of users
       const { data: petsData } = await supabase
         .from("pets")
         .select("owner_id")
@@ -4303,6 +4320,7 @@ export default function AdminPage() {
     const subTotals = {};
     const subRejected = {};
     {
+      // paging-ok: submissions from this page of users
       const { data: subData } = await supabase
         .from("price_submissions")
         .select("user_id, status")
@@ -4469,6 +4487,7 @@ export default function AdminPage() {
     const ownerIds = [
       ...new Set(petsData.map((p) => p.owner_id).filter(Boolean)),
     ];
+    // paging-ok: the owners of this page of pets
     const { data: profilesData } = await supabase
       .from("profiles")
       .select("id, full_name")
@@ -4506,12 +4525,23 @@ export default function AdminPage() {
 
   async function fetchUnverifiedPrices() {
     setUnverifiedLoading(true);
-    const { data } = await supabase
-      .from("vet_prices")
-      .select("*, services(name), vets(name, slug), pending_vets(name)")
-      .eq("is_verified", false)
-      .eq("source", "ai_scraper")
-      .order("created_at", { ascending: false });
+    // Paged: this is every unverified scraper price in the table, not one
+    // clinic's, and vet_prices holds 16,382 rows. Capped at 1,000 the queue
+    // would simply end early with no sign that anything was left.
+    let data = [];
+    try {
+      data = await fetchAll(() =>
+        supabase
+          .from("vet_prices")
+          .select("*, services(name), vets(name, slug), pending_vets(name)")
+          .eq("is_verified", false)
+          .eq("source", "ai_scraper")
+          .order("created_at", { ascending: false })
+          .order("id"),
+      );
+    } catch (err) {
+      console.error("[admin] unverified prices load failed:", err?.message);
+    }
     setUnverifiedPrices(data || []);
     setUnverifiedLoading(false);
   }
@@ -4598,12 +4628,23 @@ export default function AdminPage() {
 
   async function fetchConflicts() {
     setConflictLoading(true);
-    const { data } = await supabase
-      .from("vet_prices")
-      .select("*, services(name), vets(name, slug), pending_vets(name)")
-      .eq("in_conflict", true)
-      .order("conflict_key", { ascending: true })
-      .order("created_at", { ascending: true });
+    // Paged, same reason as the unverified queue. Conflicts are grouped by
+    // conflict_key below, so a cut-off read would also split a group in half
+    // and show half a conflict.
+    let data = [];
+    try {
+      data = await fetchAll(() =>
+        supabase
+          .from("vet_prices")
+          .select("*, services(name), vets(name, slug), pending_vets(name)")
+          .eq("in_conflict", true)
+          .order("conflict_key", { ascending: true })
+          .order("created_at", { ascending: true })
+          .order("id"),
+      );
+    } catch (err) {
+      console.error("[admin] conflicts load failed:", err?.message);
+    }
 
     // Group rows by conflict_key so each group is one vet+service.
     const groups = {};
@@ -5046,6 +5087,7 @@ export default function AdminPage() {
   async function fetchReviewPrices(vetId) {
     if (!vetId) return;
     const toBool = (v) => v === true || v === "true" || v === 1 || v === "1";
+    // paging-ok: one clinic's prices
     const { data } = await supabase
       .from("vet_prices")
       .select("*, services(name, category, sort_order)")
@@ -5087,6 +5129,7 @@ export default function AdminPage() {
 
   async function fetchCallNotes(vetId) {
     if (!vetId) return;
+    // paging-ok: one clinic's call notes
     const { data } = await supabase
       .from("call_notes")
       .select("*")
@@ -6170,6 +6213,7 @@ export default function AdminPage() {
 
   async function loadVetQueueInfo(id) {
     setVetQueueInfo(null);
+    // paging-ok: one clinic's prices
     const { data } = await supabase
       .from("vet_prices")
       .select("source, created_at")

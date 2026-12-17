@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "lint:colors": "node scripts/check-colors.mjs --summary"
+    "lint:colors": "node scripts/check-colors.mjs --summary",
+    "lint:paging": "node scripts/lint-paging.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",

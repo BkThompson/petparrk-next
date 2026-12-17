@@ -364,6 +364,7 @@ export default function ProfilePage() {
         if (!cancelled) setProfile(newProfile);
       }
 
+      // paging-ok: the signed-in owner's own pets
       const { data: petsData } = await supabase
         .from("pets")
         .select("*")

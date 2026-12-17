@@ -56,6 +56,7 @@ export default function SavedVets() {
 
   async function fetchSaved(userId) {
     setLoading(true);
+    // paging-ok: one account's saved clinics
     const { data: saved } = await supabase
       .from("saved_vets")
       .select("vet_id")
@@ -69,6 +70,7 @@ export default function SavedVets() {
 
     const vetIds = saved.map((s) => s.vet_id).filter(Boolean);
 
+    // paging-ok: the clinics this one account saved
     const { data: vetData } = await supabase
       .from("vets")
       .select("*")

@@ -4,6 +4,7 @@ import { ArtEmptyPets } from "../../../components/BrandArt";
 import { useEffect, useState, useRef } from "react";
 import { useRouter, useSearchParams, useParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
+import { fetchAll } from "../../../lib/fetchAll";
 import {
   convertWeightTo,
   roundForDisplay,
@@ -569,6 +570,7 @@ export default function ProfilePage() {
       // Explicit safe column list — never select("*") on a publicly-readable
       // table. Internal moderation fields (status, is_flagged, flag_reason) are
       // deliberately excluded so they can't leak to public profile visitors.
+      // paging-ok: a single profile, by username or id
       let profileQuery = supabase
         .from("profiles")
         .select(
@@ -650,6 +652,7 @@ export default function ProfilePage() {
       // Public visitors viewing a public profile by username skip these fetches —
       // they only need the profile data + verifiedSubmissions count (fetched below).
       if (session) {
+        // paging-ok: the signed-in owner's own pets
         const { data: petsData } = await supabase
           .from("pets")
           .select("*")
@@ -4823,11 +4826,17 @@ function PetFormCard({
   const vetPickerRef = useRef(null);
 
   useEffect(() => {
-    supabase
-      .from("vets")
-      .select("id, name, city, state, address, zip_code, phone")
-      .order("name")
-      .then(({ data }) => setVetList(data || []));
+    // Paged — same picker problem as the care-card editor: 1,828 clinics,
+    // first 1,000 by name, and the rest unreachable.
+    fetchAll(() =>
+      supabase
+        .from("vets")
+        .select("id, name, city, state, address, zip_code, phone")
+        .order("name")
+        .order("id"),
+    )
+      .then((data) => setVetList(data || []))
+      .catch((err) => console.error("[profile] vet list failed:", err?.message));
   }, []);
 
   useEffect(() => {

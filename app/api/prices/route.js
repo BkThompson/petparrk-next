@@ -132,6 +132,7 @@ export async function GET(request) {
         const ok = await allowClinics(db, user.id, ids);
         if (!ok.ok) return limitReached();
       }
+      // paging-ok: at most MAX_IDS (60) clinics, so far under the cap
       const { data: rows, error } = await db
         .from("vet_prices")
         .select(PUBLIC_PRICE_COLUMNS)

@@ -23,6 +23,7 @@
 //   GOOGLE_PLACES_API_KEY       (the rotated key; it has the Geocoding API)
 
 import { createClient } from "@supabase/supabase-js";
+import { fetchAll } from "../lib/fetchAll.js";
 
 const WRITE = process.argv.includes("--write");
 const DELAY_MS = 150; // well under Google's rate limit; 55 vets takes ~10s
@@ -70,13 +71,20 @@ async function main() {
 
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
 
-  const { data: vets, error } = await db
-    .from("vets")
-    .select("id, name, address, city, state, zip_code, latitude, longitude")
-    .eq("status", "active")
-    .or("latitude.is.null,longitude.is.null");
-
-  if (error) {
+  // Paged. A plain read stops at 1,000 rows and reports no error, so across
+  // 1,828 clinics this script would finish, print a tidy summary, and have
+  // silently skipped 828 of them — the exact failure it exists to prevent.
+  let vets;
+  try {
+    vets = await fetchAll(() =>
+      db
+        .from("vets")
+        .select("id, name, address, city, state, zip_code, latitude, longitude")
+        .eq("status", "active")
+        .or("latitude.is.null,longitude.is.null")
+        .order("id"),
+    );
+  } catch (error) {
     console.error("Could not read vets:", error.message);
     process.exit(1);
   }

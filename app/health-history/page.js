@@ -187,6 +187,7 @@ export default function HealthHistoryPage() {
     }
     let cancelled = false;
     (async () => {
+      // paging-ok: one owner's own pets
       // Owner's pets (for names/photos + the filter)
       const { data: pets } = await supabase
         .from("pets")

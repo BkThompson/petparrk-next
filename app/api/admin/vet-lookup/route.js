@@ -23,6 +23,7 @@
 //      HTTP-referrer restriction, which would block the server call).
 
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/adminAuth";
 
 const DAYS = [
   "Monday",
@@ -105,6 +106,19 @@ function parseAddress(components) {
 }
 
 export async function GET(request) {
+  // This route spends money: Places Text Search, then Place Details with
+  // contact and hours fields, which is the priciest Google call Nehalyn makes
+  // and the one with the smallest free monthly allowance. It sat under
+  // /api/admin/ by folder name only, with no check of any kind — reachable by
+  // anyone the moment PREVIEW_TOKEN is removed on launch day.
+  //
+  // "any" rather than a specific permission: this only fills in a form from a
+  // public Google business listing, and every active admin who can open the
+  // vet form needs it. The point is to keep strangers out, not to divide
+  // duties between Brandon and Susan.
+  const auth = await requireAdmin(request, "any");
+  if (!auth.ok) return auth.response;
+
   const { searchParams } = new URL(request.url);
   const q = (searchParams.get("q") || "").trim();
   const placeId = (searchParams.get("place_id") || "").trim();

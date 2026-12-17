@@ -14,6 +14,7 @@
 // Run anytime you add new vets — it only processes vets missing neighborhood.
 
 import { createClient } from "@supabase/supabase-js";
+import { fetchAll } from "../lib/fetchAll.js";
 import fetch from "node-fetch";
 import * as dotenv from "dotenv";
 dotenv.config({ path: "../.env.local" });
@@ -69,14 +70,21 @@ async function run() {
     process.exit(1);
   }
 
-  // Fetch vets missing neighborhood
-  const { data: vets, error } = await supabase
-    .from("vets")
-    .select("id, name, address, city, state, zip_code, neighborhood")
-    .eq("status", "active")
-    .or("neighborhood.is.null,neighborhood.eq.");
-
-  if (error) {
+  // Fetch vets missing neighborhood.
+  // Paged. A plain read stops at 1,000 rows and reports no error, so across
+  // 1,828 clinics this script would finish, print a tidy summary, and have
+  // silently skipped 828 of them — the exact failure it exists to prevent.
+  let vets;
+  try {
+    vets = await fetchAll(() =>
+      supabase
+        .from("vets")
+        .select("id, name, address, city, state, zip_code, neighborhood")
+        .eq("status", "active")
+        .or("neighborhood.is.null,neighborhood.eq.")
+        .order("id"),
+    );
+  } catch (error) {
     console.error("❌ Supabase error:", error.message);
     process.exit(1);
   }

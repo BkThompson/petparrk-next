@@ -24,6 +24,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { isOpenNow } from "../lib/vetRanking.js";
+import { fetchAll } from "../lib/fetchAll.js";
 
 const WRITE = process.argv.includes("--write");
 const DELAY_MS = 200; // two Places calls per vet; stay polite
@@ -87,13 +88,20 @@ async function hoursFromGoogle(vet) {
   return { hours: weekday.join("\n"), matchedName: det.result?.name };
 }
 
-const { data: vets, error } = await db
-  .from("vets")
-  .select("id, name, address, city, state, hours")
-  .eq("status", "active")
-  .order("name");
-
-if (error) {
+// Paged. This one reads EVERY active clinic, not just the ones needing work,
+// so it has been stopping at 1,000 of 1,806 on every run — and the summary it
+// prints ("1,000 active vets") looked entirely plausible.
+let vets;
+try {
+  vets = await fetchAll(() =>
+    db
+      .from("vets")
+      .select("id, name, address, city, state, hours")
+      .eq("status", "active")
+      .order("name")
+      .order("id"),
+  );
+} catch (error) {
   console.error("Could not read vets:", error.message);
   process.exit(1);
 }

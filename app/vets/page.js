@@ -858,6 +858,7 @@ function VetsContent() {
 
   useEffect(() => {
     if (!session) return;
+    // paging-ok: one account's saved clinics
     supabase
       .from("saved_vets")
       .select("vet_id")
@@ -919,6 +920,53 @@ function VetsContent() {
     return (
       pickLowest(prices[vetId], (p) => names.includes(p.services?.name))
         ?.price_low ?? null
+    );
+  }
+
+  // A five-digit search is a ZIP, so it means "near here", not "named this".
+  // null = not a ZIP search · "unknown" = five digits we have no centre for
+  // (outside California) · {lat,lng} = ready to rank by distance.
+  const [searchCoords, setSearchCoords] = useState(null);
+
+  useEffect(() => {
+    const q = search.trim();
+    if (!/^\d{5}$/.test(q)) {
+      setSearchCoords(null);
+      return;
+    }
+    let cancelled = false;
+    // Loaded on demand. The centroid table is ~73KB and most visitors never
+    // type a ZIP, so it must not ride in the main bundle for everyone.
+    import("../../lib/zipCoords").then(({ coordsForZip }) => {
+      if (cancelled) return;
+      const point = coordsForZip(q);
+      setSearchCoords(point || "unknown");
+      // Typing a ZIP is a statement about where you are, so order by distance
+      // from it. Without this the 25-mile radius was sorted by whatever the
+      // dropdown happened to say — usually cheapest exam — so the first
+      // results could be the far edge of the radius. Set directly rather than
+      // through chooseSort(), which would ask the browser for a location we
+      // no longer need. The dropdown visibly moves to "Nearest", so this is
+      // not a hidden change, and picking another sort still wins.
+      if (point) setSortBy("near");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [search]);
+
+  const zipPoint =
+    searchCoords && searchCoords !== "unknown" ? searchCoords : null;
+
+  // Distance from a typed ZIP, as opposed to distanceTo() which measures from
+  // the visitor's own position.
+  function milesFromZip(v) {
+    if (!zipPoint || v.latitude == null || v.longitude == null) return null;
+    return milesBetween(
+      zipPoint.lat,
+      zipPoint.lng,
+      Number(v.latitude),
+      Number(v.longitude),
     );
   }
 
@@ -1001,11 +1049,19 @@ function VetsContent() {
       if (range.upTo != null && !(ep <= range.upTo)) return false;
       return true;
     })
-    .filter(
-      (v) =>
+    .filter((v) => {
+      // A ZIP search replaces the text match with a radius, because the clinic
+      // two blocks away in the next ZIP is still the nearest one. 25 miles
+      // covers a city without reaching the next one.
+      if (zipPoint) {
+        const d = milesFromZip(v);
+        return d !== null && d <= 25;
+      }
+      return (
         v.name.toLowerCase().includes(search.toLowerCase()) ||
-        (v.neighborhood || "").toLowerCase().includes(search.toLowerCase()),
-    )
+        (v.neighborhood || "").toLowerCase().includes(search.toLowerCase())
+      );
+    })
     .sort((a, b) => {
       if (sortBy === "az") return a.name.localeCompare(b.name);
       if (sortBy === "recent") {
@@ -1014,6 +1070,18 @@ function VetsContent() {
         return d || a.name.localeCompare(b.name);
       }
       if (sortBy === "near") {
+        // A typed ZIP wins over the browser's position. It is deliberate and
+        // exact, while a desktop location fix over WiFi can be miles out — and
+        // someone who types a ZIP after sharing their location is telling you
+        // they want that place, not where they are sitting.
+        if (zipPoint) {
+          const ad = milesFromZip(a);
+          const bd = milesFromZip(b);
+          if (ad === null && bd === null) return a.name.localeCompare(b.name);
+          if (ad === null) return 1;
+          if (bd === null) return -1;
+          return ad - bd;
+        }
         // Without a position yet this falls through to the default order.
         if (userCoords) {
           const ad = distanceTo(a);
@@ -1298,10 +1366,10 @@ function VetsContent() {
                   backspacing through the whole term. */}
               <div className="dir-search-wrap fbar-item fbar-search">
                 <input
-                  aria-label="Search by vet name or neighborhood"
+                  aria-label="Search by vet name, neighborhood or ZIP"
                   type="text"
                   className="dir-search"
-                  placeholder="Search by vet name or neighborhood..."
+                  placeholder="Search by vet name, neighborhood or ZIP..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />

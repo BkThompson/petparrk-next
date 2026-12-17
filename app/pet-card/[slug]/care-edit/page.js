@@ -58,6 +58,7 @@ import {
   CartesianGrid,
 } from "recharts";
 import { supabase } from "../../../../lib/supabase";
+import { fetchAll } from "../../../../lib/fetchAll";
 import PageLoader from "../../../../components/PageLoader";
 import Breadcrumb from "../../../../components/Breadcrumb";
 import { useUnsavedChanges } from "../../../../components/UnsavedChangesModal";
@@ -7246,13 +7247,19 @@ function VetAutocomplete({
   // don't need a second round trip when the user picks one.
   useEffect(() => {
     let cancelled = false;
-    supabase
-      .from("vets")
-      .select(
-        "id, slug, name, phone, address, city, state, zip_code, carecredit, accepting_new_patients",
-      )
-      .order("name")
-      .then(({ data }) => {
+    // Paged. This is the clinic picker's whole list — 1,828 rows — so unpaged
+    // it offered the first 1,000 by name and a person simply could not find
+    // their own vet if it sorted after that.
+    fetchAll(() =>
+      supabase
+        .from("vets")
+        .select(
+          "id, slug, name, phone, address, city, state, zip_code, carecredit, accepting_new_patients",
+        )
+        .order("name")
+        .order("id"),
+    )
+      .then((data) => {
         if (!cancelled) setVets(data || []);
       });
     return () => {

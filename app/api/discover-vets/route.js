@@ -5,6 +5,7 @@
 //   • Removed module-level service role client; use supabaseAdmin from requireAdmin
 
 import { requireAdmin } from "@/lib/adminAuth";
+import { fetchAll } from "@/lib/fetchAll";
 
 const GOOGLE_API_KEY = process.env.GOOGLE_PLACES_API_KEY;
 const MAPS_KEY = process.env.GOOGLE_MAPS_API_KEY;
@@ -362,12 +363,16 @@ export async function POST(request) {
   const results = { found: 0, added: 0, skipped: 0, errors: [] };
 
   try {
-    const { data: existingVets } = await supabaseAdmin
-      .from("vets")
-      .select("name, phone");
-    const { data: existingPending } = await supabaseAdmin
-      .from("pending_vets")
-      .select("name, phone");
+    // Paged. These two sets are the only thing stopping a clinic being added
+    // twice, and unpaged they held the first 1,000 rows of 1,828 vets and
+    // 2,392 pending — so a clinic outside that slice looked new, got added
+    // again, and cost another paid Places lookup on the way in.
+    const existingVets = await fetchAll(() =>
+      supabaseAdmin.from("vets").select("name, phone").order("id"),
+    );
+    const existingPending = await fetchAll(() =>
+      supabaseAdmin.from("pending_vets").select("name, phone").order("id"),
+    );
 
     const existingNames = new Set([
       ...(existingVets || []).map((v) => normalizeName(v.name)),

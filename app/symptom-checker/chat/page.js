@@ -734,9 +734,11 @@ export default function SymptomCheckerChatPage() {
         if (cancelled) return;
         if (data.error) {
           setLocError(
-            data.error === "zip_not_found"
-              ? "We couldn't find that ZIP code. Check it and try again."
-              : "Something went wrong finding vets. Try again.",
+            data.error === "zip_outside_california"
+              ? "Nehalyn only covers California right now. Try a California ZIP code, or call your nearest vet directly."
+              : data.error === "zip_invalid" || data.error === "zip_not_found"
+                ? "We couldn't find that ZIP code. Check it and try again."
+                : "Something went wrong finding vets. Try again.",
           );
           setNearbyVets([]);
           setSpecialistVets([]);
@@ -851,6 +853,7 @@ export default function SymptomCheckerChatPage() {
       setUnansweredQuestion(lastUser && !triageResult ? lastUser.content : "");
       return replaced;
     });
+    // paging-ok: the signed-in owner's own pets
     supabase
       .from("pets")
       .select("id, name, species, breed, slug")

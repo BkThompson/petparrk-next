@@ -141,6 +141,7 @@ export default function SymptomCheckerHomePage() {
 
   useEffect(() => {
     if (!session) return;
+    // paging-ok: the signed-in owner's own pets
     supabase
       .from("pets")
       .select("*")
