@@ -202,26 +202,25 @@ function StarField() {
 
 const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
 
-if (
-  typeof document !== "undefined" &&
-  !document.getElementById("mbgl-preconnect")
-) {
+// Warm the connection to Mapbox before the map asks for tiles.
+//
+// This is now a function MapHeader calls, rather than two blocks that ran the
+// moment this module was imported. MapHeader only renders when there is no
+// Find a Vet hero art, so with Andika's illustration in place the browser no
+// longer opens a connection to Mapbox for a map it is never going to draw.
+// Nothing is removed: put the map hero back and this behaves exactly as it
+// did before.
+//
+// It was also written twice — once guarding on `document`, once on `window` —
+// doing the same thing both times.
+function preconnectMapbox() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById("mbgl-preconnect")) return;
   const link = document.createElement("link");
   link.id = "mbgl-preconnect";
   link.rel = "preconnect";
   link.href = "https://api.mapbox.com";
   document.head.appendChild(link);
-}
-
-if (
-  typeof window !== "undefined" &&
-  !document.getElementById("mbgl-preconnect")
-) {
-  const l = document.createElement("link");
-  l.id = "mbgl-preconnect";
-  l.rel = "preconnect";
-  l.href = "https://api.mapbox.com";
-  document.head.appendChild(l);
 }
 
 // Decorative pins, not vet locations. They sketch the areas Nehalyn covers
@@ -278,6 +277,9 @@ function MapHeader({ isMobile, onReady }) {
 
   useEffect(() => {
     if (!mapDivRef.current) return;
+
+    // Only now, with a map about to be drawn.
+    preconnectMapbox();
 
     if (!document.getElementById("mbgl-css")) {
       const link = document.createElement("link");
@@ -744,6 +746,9 @@ function VetsContent() {
   // "price:exam" | "price:dental" | "price:spay" | "price:neuter" | "near" |
   // "recent" | "az". The default is the same as before: cheapest exam first.
   const [sortBy, setSortBy] = useState("price:exam");
+  // Set the moment the visitor picks a sort, so the signed-out default below
+  // can never override a deliberate choice.
+  const sortChosen = useRef(false);
   // Visitor's position for "Nearest", asked for only when they pick it.
   // geoState: "idle" | "asking" | "ok" | "denied".
   const [userCoords, setUserCoords] = useState(null);
@@ -790,6 +795,23 @@ function VetsContent() {
     } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
     return () => subscription.unsubscribe();
   }, []);
+
+  // Signed out there are no prices in state — price access was closed on
+  // 13 Dec — so "Lowest Doctor Exam" has nothing to compare and every pair
+  // comes out equal. The list then falls through to the query's own order,
+  // which is alphabetical: 1,806 clinics across California beginning with
+  // "101 Pet Vet". The label said one thing and the page did another.
+  //
+  // "Recently verified" is true, works without an account, and is a
+  // defensible order to show a stranger. It does not solve the real problem
+  // — that the page has no location to work from until someone gives one —
+  // but it stops the dropdown lying while that is designed properly.
+  useEffect(() => {
+    if (session === undefined) return; // auth hasn't answered yet
+    if (session) return; // signed in: prices exist, price sorting works
+    if (sortChosen.current) return; // their own pick wins
+    setSortBy((current) => (current === "price:exam" ? "recent" : current));
+  }, [session]);
 
   // Vets are public — anon can read active vets — so this runs for everyone.
   // Loading ends in the price effect below, not here, so the grid doesn't
@@ -981,10 +1003,24 @@ function VetsContent() {
   }
 
   function chooseSort(v) {
-    setSortBy(v);
+    sortChosen.current = true;
     // The "location is off" note is only for the fallback, not a sort the
     // visitor picks themselves.
     if (v !== "near" && geoState === "denied") setGeoState("idle");
+
+    // "Nearest" with no position yet: ask first, and only move the sort once
+    // a position is actually in hand.
+    //
+    // This used to switch to "near" immediately and correct itself when the
+    // browser answered. In between, sortBy was "near" with no coordinates, so
+    // the list fell through to the price sort — and signed out there are no
+    // prices, so every clinic compared equal and the order came out
+    // alphabetical. Picking "Nearest" visibly scrambled the list for up to
+    // eight seconds before snapping back to "Recently verified".
+    //
+    // That window is the normal case, not a rare one: Chrome blocks the
+    // permission prompt outright once a visitor has dismissed it a few times,
+    // and the error can take a moment to arrive.
     if (v === "near" && !userCoords) {
       if (typeof navigator === "undefined" || !navigator.geolocation) {
         setGeoState("denied");
@@ -996,6 +1032,7 @@ function VetsContent() {
         (pos) => {
           setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
           setGeoState("ok");
+          setSortBy("near");
         },
         // Declined, blocked (non-HTTPS) or timed out: say so, and fall back to
         // the freshest prices rather than an order that looks random.
@@ -1005,7 +1042,10 @@ function VetsContent() {
         },
         { timeout: 8000, maximumAge: 10 * 60 * 1000 },
       );
+      return;
     }
+
+    setSortBy(v);
   }
 
   const filtered = vets
@@ -1353,6 +1393,31 @@ function VetsContent() {
               boxShadow: "0 2px 8px rgb(var(--color-navy-dark-rgb) / 0.05)",
             }}
           >
+            {/* A nudge, not a gate.
+                Signed out there are no prices, so the page opens on 1,806
+                clinics across the whole state in no order that means anything
+                to the visitor. A ZIP fixes that in one keystroke and costs
+                nothing now that the lookup is a local table — but it must not
+                be a wall: Find a Vet is a main landing page, and hiding the
+                list behind a form would hide 1,806 clinic listings from
+                Google too. So the list still renders in full below this.
+
+                It shows only to signed-out visitors with an empty search:
+                signed in, the price sort is doing real work, and once someone
+                has typed anything the prompt has done its job. */}
+            {session === null && !search.trim() && (
+              <p
+                style={{
+                  margin: "0 0 12px",
+                  fontSize: "15px",
+                  fontWeight: 600,
+                  color: "var(--color-navy-dark)",
+                }}
+              >
+                Enter your ZIP code to see the clinics closest to you.
+              </p>
+            )}
+
             <div
               className="filters-row"
               style={{
@@ -1601,9 +1666,24 @@ function VetsContent() {
               " · Finding your location…"}
             {!loading && sortBy === "near" && geoState === "ok" &&
               " · Closest first"}
-            {!loading && sortBy === "recent" && geoState === "denied" &&
-              " · Location is off, so showing the most recently verified first"}
           </p>
+
+          {/* On its own line and in bold, unlike the two notes above it.
+              Those are status; this one explains why the order is not the one
+              the visitor asked for, so it has to be read rather than skimmed
+              past at the end of a grey count. */}
+          {!loading && sortBy === "recent" && geoState === "denied" && (
+            <p
+              style={{
+                color: "var(--color-navy-dark)",
+                fontSize: "15px",
+                fontWeight: 700,
+                margin: "-6px 0 16px",
+              }}
+            >
+              Location is off, so showing the most recently verified first.
+            </p>
+          )}
 
           <div
             style={{
